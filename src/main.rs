@@ -88,33 +88,36 @@ fn init_logging(debug: bool) {
     );
 }
 const MAX_IPC_LINE_BYTES: usize = 4096;
-async fn read_ipc_line<R>(reader: &mut tokio::io::BufReader<R>) -> std::io::Result<Option<String>>
+async fn read_ipc_line<R>(
+    reader: &mut tokio::io::BufReader<R>,
+    pending: &mut Vec<u8>,
+) -> std::io::Result<Option<String>>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
     use tokio::io::AsyncReadExt;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 256];
     loop {
-        let n = reader.read(&mut chunk).await?;
-        if n == 0 {
-            if buf.is_empty() {
-                return Ok(None);
-            }
-            break;
+        if let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = pending.drain(..=pos).collect();
+            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
         }
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > MAX_IPC_LINE_BYTES {
+        if pending.len() > MAX_IPC_LINE_BYTES {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "IPC line too long",
             ));
         }
-        if buf.contains(&b'\n') {
-            break;
+        let mut chunk = [0u8; 256];
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            if pending.is_empty() {
+                return Ok(None);
+            }
+            let line = std::mem::take(pending);
+            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
         }
+        pending.extend_from_slice(&chunk[..n]);
     }
-    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 fn validated_ipc_play(raw: &str) -> Option<String> {
     let arg = raw.trim();
@@ -221,8 +224,9 @@ async fn main() -> Result<()> {
                     tokio::spawn(async move {
                         let (read, _) = stream.split();
                         let mut reader = BufReader::new(read);
+                        let mut pending = Vec::new();
                         loop {
-                            let line = match read_ipc_line(&mut reader).await {
+                            let line = match read_ipc_line(&mut reader, &mut pending).await {
                                 Ok(Some(line)) => line,
                                 Ok(None) => break,
                                 Err(_) => {
@@ -1293,6 +1297,28 @@ mod tests {
         write.write_all(&big).await.unwrap();
         drop(write);
         let mut reader = BufReader::new(read);
-        assert!(read_ipc_line(&mut reader).await.is_err());
+        let mut pending = Vec::new();
+        assert!(read_ipc_line(&mut reader, &mut pending).await.is_err());
+    }
+    #[tokio::test]
+    async fn ipc_line_reader_splits_pipelined_commands() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (mut write, read) = tokio::io::duplex(64);
+        write.write_all(b"TOGGLE_PAUSE\nNEXT\n").await.unwrap();
+        drop(write);
+        let mut reader = BufReader::new(read);
+        let mut pending = Vec::new();
+        assert_eq!(
+            read_ipc_line(&mut reader, &mut pending).await.unwrap(),
+            Some("TOGGLE_PAUSE\n".to_owned())
+        );
+        assert_eq!(
+            read_ipc_line(&mut reader, &mut pending).await.unwrap(),
+            Some("NEXT\n".to_owned())
+        );
+        assert_eq!(
+            read_ipc_line(&mut reader, &mut pending).await.unwrap(),
+            None
+        );
     }
 }
