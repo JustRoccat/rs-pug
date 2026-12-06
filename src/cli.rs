@@ -38,6 +38,10 @@ pub fn validate_report(
         source_persist_name(config.search.source, &config.search.custom_sources),
     ));
     out.push_str(&format!(
+        "Lyrics source: {}\n",
+        config.lyrics.source.label(),
+    ));
+    out.push_str(&format!(
         "Custom sources ({}):\n",
         config.search.custom_sources.len()
     ));

@@ -146,6 +146,18 @@ It defaults to on.
 
 The Lyrics tab follows the current track. Sonum tracks use `GET /tracks/:id/lyrics` with timed lines when available. Local files use a sibling `.lrc` file first, then embedded lyrics tags. Plain text shows as-is, timed lines highlight with playback position.
 
+Where the text comes from is a setting, flipped from Options (`h`/`l` or `Enter`), the command palette (`lyrics source`), or the config file:
+
+```toml
+[lyrics]
+source = "lrc"   # lrc (default, offline) or fetched (online)
+```
+
+- `lrc`: Sonum lyrics, then a sibling `.lrc` file, then embedded tags. No network beyond Sonum.
+- `fetched`: Sonum lyrics, then online providers, then the local `.lrc`/embedded fallback. Useful when you have no `.lrc` files.
+
+In `fetched` mode tracks are looked up by title, artist and duration against LRCLIB, Deezer (via lrcmux), LyricsPlus, NetEase, Unison, lrc.red and BetterLyrics, the same set of sources `terminal-lyrics` uses. Providers are queried in parallel and the first synced match wins, plain text otherwise.
+
 ## Session restore
 
 Queue, current track, playback position, volume, mute, repeat mode and speed are saved to SQLite on track change, volume change and exit, then restored on next start. The current track resumes a couple seconds before where it stopped.

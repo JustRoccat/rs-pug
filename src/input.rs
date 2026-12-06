@@ -791,6 +791,8 @@ pub fn handle_native_key_event(
                     app.opt_fade_secs = (app.opt_fade_secs + 1).min(10);
                     eq::send_audio_update(app, cmd_tx);
                     save_config(&app.build_config());
+                } else if app.options_index == ui_helpers::LYRICS_SOURCE_OPTIONS_INDEX {
+                    cycle_lyrics_source(app);
                 }
                 return true;
             }
@@ -1025,6 +1027,7 @@ pub fn handle_native_key_event(
                 eq::send_audio_update(app, cmd_tx);
                 save_config(&app.build_config());
             }
+            ui_helpers::LYRICS_SOURCE_OPTIONS_INDEX => cycle_lyrics_source(app),
             _ => {}
         },
         KeyCode::Char('l') | KeyCode::Right if is_core_options(app) => match app.options_index {
@@ -1076,6 +1079,7 @@ pub fn handle_native_key_event(
                 eq::send_audio_update(app, cmd_tx);
                 save_config(&app.build_config());
             }
+            ui_helpers::LYRICS_SOURCE_OPTIONS_INDEX => cycle_lyrics_source(app),
             _ => {}
         },
         KeyCode::Char('p') if is_core_options(app) => {
@@ -1277,6 +1281,15 @@ fn toggle_search_source(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>) 
             "Search source: {}",
             crate::config::source_label(app.opt_source, &app.opt_custom_sources)
         ),
+        2,
+    );
+}
+fn cycle_lyrics_source(app: &mut App) {
+    app.opt_lyrics_source = app.opt_lyrics_source.cycle();
+    save_config(&app.build_config());
+    app.lyrics.key.clear();
+    app.set_flash(
+        format!("Lyrics source: {}", app.opt_lyrics_source.label()),
         2,
     );
 }

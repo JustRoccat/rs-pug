@@ -179,6 +179,13 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
                 ),
             ),
             ("⊞", format!("Fade secs  {}  (h/l 0-10)", app.opt_fade_secs)),
+            (
+                "⊞",
+                format!(
+                    "Lyrics source  {}  (h/l cycle: lrc offline, fetched online)",
+                    app.opt_lyrics_source.label()
+                ),
+            ),
         ];
         rows.into_iter()
             .enumerate()
@@ -396,7 +403,7 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
                         } else {
                             format!("{icon} ")
                         };
-                        format!(" SETTINGS — {icon}{} ", tab.title.to_uppercase())
+                        format!(" SETTINGS - {icon}{} ", tab.title.to_uppercase())
                     } else {
                         crate::icons::section("SETTINGS", crate::icons::nf::GEAR, on)
                     }
@@ -406,7 +413,7 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
             }
             Tab::Local => {
                 let mut t = format!(
-                    "{} LOCAL LIBRARY — sort: {} ",
+                    "{} LOCAL LIBRARY - sort: {} ",
                     if on {
                         format!(" {} ", crate::icons::nf::FOLDER)
                     } else {
@@ -432,7 +439,7 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
                 .flatten()
                 .collect();
                 if !filters.is_empty() {
-                    t.push_str(&format!(" — filters: {}", filters.join(", ")));
+                    t.push_str(&format!(" - filters: {}", filters.join(", ")));
                 }
                 if app.local.view_mode == crate::model::LocalViewMode::Organized {
                     let folder = if on {

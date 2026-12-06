@@ -12,11 +12,11 @@ pub(super) fn draw_search(frame: &mut Frame, app: &App, pal: &Palette, area: Rec
             pal.get_color("info"),
             if on {
                 format!(
-                    " {}  SEARCHING — type and press Enter ",
+                    " {}  SEARCHING - type and press Enter ",
                     crate::icons::nf::KEYBOARD
                 )
             } else {
-                " SEARCHING — type and press Enter ".to_owned()
+                " SEARCHING - type and press Enter ".to_owned()
             },
         )
     } else {
@@ -27,16 +27,16 @@ pub(super) fn draw_search(frame: &mut Frame, app: &App, pal: &Palette, area: Rec
             } else if app.active_tab == Tab::Local {
                 if on {
                     format!(
-                        " {}  SEARCH LOCAL — press / to start ",
+                        " {}  SEARCH LOCAL - press / to start ",
                         crate::icons::nf::SEARCH
                     )
                 } else {
-                    " SEARCH LOCAL — press / to start ".to_owned()
+                    " SEARCH LOCAL - press / to start ".to_owned()
                 }
             } else if on {
-                format!(" {}  SEARCH — press / to start ", crate::icons::nf::SEARCH)
+                format!(" {}  SEARCH - press / to start ", crate::icons::nf::SEARCH)
             } else {
-                " SEARCH — press / to start ".to_owned()
+                " SEARCH - press / to start ".to_owned()
             },
         )
     };

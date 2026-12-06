@@ -119,6 +119,8 @@ pub struct Config {
     pub keybinds: KeybindsConfig,
     #[serde(default)]
     pub lua: LuaConfig,
+    #[serde(default)]
+    pub lyrics: LyricsConfig,
 }
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -197,6 +199,64 @@ pub struct LuaConfig {
         alias = "allow_lua_ui_changes"
     )]
     pub allow_lua_ui_changes: bool,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LyricsSource {
+    #[default]
+    Lrc,
+    Fetched,
+}
+impl LyricsSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LyricsSource::Lrc => "lrc",
+            LyricsSource::Fetched => "fetched",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            LyricsSource::Lrc => "lrc",
+            LyricsSource::Fetched => "fetched",
+        }
+    }
+    pub fn cycle(self) -> Self {
+        match self {
+            LyricsSource::Lrc => LyricsSource::Fetched,
+            LyricsSource::Fetched => LyricsSource::Lrc,
+        }
+    }
+}
+impl std::str::FromStr for LyricsSource {
+    type Err = String;
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_lowercase().as_str() {
+            "lrc" => Ok(LyricsSource::Lrc),
+            "fetched" => Ok(LyricsSource::Fetched),
+            _ => Err(format!("unknown lyrics source '{raw}'")),
+        }
+    }
+}
+impl serde::Serialize for LyricsSource {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+impl<'de> serde::Deserialize<'de> for LyricsSource {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse().map_err(serde::de::Error::custom)
+    }
+}
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LyricsConfig {
+    #[serde(default)]
+    pub source: LyricsSource,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct KeybindsConfig {
@@ -1032,6 +1092,22 @@ mod tests {
         let back: Config = toml::from_str(&raw).expect("config must parse");
         assert_eq!(back.general.download_format, "mp3");
         assert_eq!(back.general.download_dir, None);
+    }
+    #[test]
+    fn lyrics_source_defaults_to_lrc_and_roundtrips() {
+        let cfg = Config::default();
+        assert_eq!(cfg.lyrics.source, LyricsSource::Lrc);
+        let raw = toml::to_string(&cfg).expect("config must serialize");
+        assert!(raw.contains("lrc"));
+        let back: Config = toml::from_str(&raw).expect("config must parse");
+        assert_eq!(back.lyrics.source, LyricsSource::Lrc);
+        let fetched: Config = toml::from_str("[lyrics]\nsource = \"fetched\"\n").unwrap();
+        assert_eq!(fetched.lyrics.source, LyricsSource::Fetched);
+        assert_eq!(
+            "fetched".parse::<LyricsSource>().unwrap(),
+            LyricsSource::Fetched
+        );
+        assert!("nope".parse::<LyricsSource>().is_err());
     }
     #[test]
     fn custom_source_albums_opt_in_only_for_ytdlp() {

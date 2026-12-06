@@ -23,6 +23,7 @@ mod fft;
 mod icons;
 mod input;
 mod lyrics;
+mod lyrics_online;
 mod model;
 mod mpris;
 mod paths;
@@ -368,8 +369,12 @@ async fn main() -> Result<()> {
                 let prev_opt_theme = app.opt_theme.clone();
                 let (reloaded, warning, _) = load_config_with_diagnostics();
                 config = reloaded;
+                let prev_lyrics = app.opt_lyrics_source;
                 app.apply_config(&config);
                 app.opt_theme = prev_opt_theme;
+                if app.opt_lyrics_source != prev_lyrics {
+                    app.lyrics.key.clear();
+                }
                 if config::custom_source_for(app.opt_source, &app.opt_custom_sources).is_none()
                     && matches!(app.opt_source, config::SearchSource::Custom(_))
                 {
@@ -716,8 +721,9 @@ async fn main() -> Result<()> {
             if let Some(song) = app.current_song.clone() {
                 let tx = lyrics_tx.clone();
                 let key = want_lyrics.clone();
+                let source = app.opt_lyrics_source;
                 tokio::task::spawn_blocking(move || {
-                    let found = crate::lyrics::fetch_lyrics(&song);
+                    let found = crate::lyrics::fetch_lyrics(&song, source);
                     let _ = tx.send((key, found));
                 });
             }

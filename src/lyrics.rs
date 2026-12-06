@@ -31,8 +31,15 @@ struct SonumLyricLine {
     text: Option<String>,
 }
 
-pub fn fetch_lyrics(song: &Song) -> Option<Lyrics> {
-    if let Some(found) = fetch_sonum_lyrics(song) {
+pub fn fetch_lyrics(song: &Song, source: crate::config::LyricsSource) -> Option<Lyrics> {
+    if matches!(source, crate::config::LyricsSource::Fetched) {
+        if let Some(found) = fetch_sonum_lyrics(song) {
+            return Some(found);
+        }
+        if let Some(found) = crate::lyrics_online::fetch_online_lyrics(song) {
+            return Some(found);
+        }
+    } else if let Some(found) = fetch_sonum_lyrics(song) {
         return Some(found);
     }
     fetch_local_lyrics(song)
@@ -261,5 +268,16 @@ mod tests {
         assert_eq!(current_line_index(&lines, 5.0), None);
         assert_eq!(current_line_index(&lines, 10.0), Some(0));
         assert_eq!(current_line_index(&lines, 25.0), Some(1));
+    }
+    #[test]
+    fn lrc_source_stays_offline_without_local_files() {
+        let song = Song {
+            id: "abc".to_owned(),
+            title: "Get Lucky".to_owned(),
+            webpage_url: "https://www.youtube.com/watch?v=abc".to_owned(),
+            uploader: Some("Daft Punk".to_owned()),
+            duration: Some(248.0),
+        };
+        assert!(fetch_lyrics(&song, crate::config::LyricsSource::Lrc).is_none());
     }
 }

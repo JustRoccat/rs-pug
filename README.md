@@ -24,7 +24,7 @@ Community plugins, themes, and EQ presets: [all-rspug](https://github.com/JustRo
 - Queue management with multiselect bulkadd, play next, move up and down, save queue as playlist
 - Playlists and library backed by SQLite, with automatic migration from legacy JSON
 - Session restore: queue, current track, position, volume, repeat and speed come back after restart
-- Lyrics view: synced Sonum lyrics, local LRC files and embedded tags
+- Lyrics view: synced Sonum lyrics, local LRC files and embedded tags, or online fetch (LRCLIB, Deezer, LyricsPlus, NetEase, Unison, lrc.red, BetterLyrics)
 - Local library with SQLite filtering, full text search and paged windows for large collections
 - Audio shaping: 10 band equalizer with savable presets, loudnorm normalize, replaygain, gapless and fade
 - Smart Queue (im not very proud about this feature): finds similar tracks to keep the music flowing automatically

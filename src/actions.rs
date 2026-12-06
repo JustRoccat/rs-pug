@@ -27,6 +27,7 @@ pub enum Action {
     ToggleNormalize,
     CycleReplaygain,
     ToggleGapless,
+    CycleLyricsSource,
     GoToTab(Tab),
     Quit,
 }
@@ -138,6 +139,11 @@ pub fn all_commands() -> Vec<PaletteCommand> {
             name: "gapless",
             hint: "toggle gapless playback",
             action: Action::ToggleGapless,
+        },
+        PaletteCommand {
+            name: "lyrics source",
+            hint: "cycle lrc / fetched",
+            action: Action::CycleLyricsSource,
         },
         PaletteCommand {
             name: "minimal",
@@ -307,6 +313,15 @@ pub fn dispatch(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>, action: 
             ])));
             app.set_flash(
                 format!("Gapless: {}", if app.opt_gapless { "ON" } else { "OFF" }),
+                2,
+            );
+        }
+        Action::CycleLyricsSource => {
+            app.opt_lyrics_source = app.opt_lyrics_source.cycle();
+            crate::config::save_config(&app.build_config());
+            app.lyrics.key.clear();
+            app.set_flash(
+                format!("Lyrics source: {}", app.opt_lyrics_source.label()),
                 2,
             );
         }

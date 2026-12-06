@@ -479,6 +479,7 @@ pub struct App {
     pub opt_replaygain_mode: String,
     pub opt_gapless: bool,
     pub opt_fade_secs: u8,
+    pub opt_lyrics_source: crate::config::LyricsSource,
     pub opt_editing: bool,
     pub opt_edit_buffer: String,
     pub key_next: String,
@@ -561,6 +562,7 @@ impl App {
             opt_replaygain_mode: "off".to_owned(),
             opt_gapless: true,
             opt_fade_secs: 0,
+            opt_lyrics_source: crate::config::LyricsSource::Lrc,
             opt_editing: false,
             opt_edit_buffer: String::new(),
             key_next: "n".to_string(),
@@ -708,6 +710,7 @@ impl App {
             crate::config::normalize_replaygain(&cfg.general.replaygain_mode);
         self.opt_gapless = cfg.general.gapless;
         self.opt_fade_secs = cfg.general.fade_secs.min(10);
+        self.opt_lyrics_source = cfg.lyrics.source;
         self.theme = cfg.general.theme.clone();
         self.plugin_ui.allow_lua_ui_changes = cfg.lua.allow_lua_ui_changes;
         self.apply_keybinds(&cfg.keybinds);
@@ -800,6 +803,9 @@ impl App {
             },
             lua: LuaConfig {
                 allow_lua_ui_changes: self.plugin_ui.allow_lua_ui_changes,
+            },
+            lyrics: crate::config::LyricsConfig {
+                source: self.opt_lyrics_source,
             },
         }
     }
