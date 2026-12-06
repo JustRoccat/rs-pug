@@ -16,6 +16,13 @@
 > [!TIP]
 > Before reporting a bug, make sure you're running the latest `yt-dlp` and `mpv`.
 
+> [!WARNING]
+> YouTube streaming may fail with `HTTP error 403 Forbidden`. YouTube is rolling out SABR-only streaming, which breaks direct `https` playback via `mpv` + `yt-dlp` in all third-party players (see [yt-dlp#12482](https://github.com/yt-dlp/yt-dlp/issues/12482), [mpv#18391](https://github.com/mpv-player/mpv/issues/18391)). Downloads still work. Until `yt-dlp` fixes this, we recommend one of the following: force HLS in `~/.config/mpv/mpv.conf` (lower audio quality):
+> ```ini
+> ytdl-format=bestaudio[protocol=m3u8]/bestaudio[protocol^=m3u8]/bestaudio
+> ```
+> use another source (e.g. SoundCloud, a custom source, or local files), or stream from your own [Sonum](https://github.com/JustRoccat/Sonum) server.
+
 Community plugins, themes, and EQ presets: [all-rspug](https://github.com/JustRoccat/all-rspug/) · [Discord](https://discord.gg/6FcBWwRQBX)
 
 ## Features
