@@ -26,6 +26,7 @@ mod lyrics;
 mod lyrics_online;
 mod model;
 mod mpris;
+mod mpv;
 mod paths;
 mod playlist;
 mod plugins;

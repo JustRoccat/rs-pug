@@ -1,6 +1,7 @@
 use crate::{
     config::Config,
     model::{LocalSong, Song},
+    mpv::{Mpv, MpvEvent},
     plugins::PluginManager,
 };
 use anyhow::{Context, Result};
@@ -17,7 +18,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     process::{Child, Command},
     sync::mpsc,
@@ -106,6 +106,8 @@ pub struct Core {
     config: Config,
     custom_sources: std::sync::Arc<Vec<crate::config::CustomSource>>,
     mpv_child: Child,
+    mpv: Mpv,
+    mpv_events: Option<mpsc::UnboundedReceiver<MpvEvent>>,
     history: VecDeque<Song>,
     volume: u8,
     muted: bool,
@@ -175,11 +177,15 @@ impl Core {
             );
         }
         let custom_sources = std::sync::Arc::new(config.search.custom_sources.clone());
+        let (mpv_event_tx, mpv_event_rx) = mpsc::unbounded_channel();
+        let mpv = Mpv::connect(config.mpv.socket.as_str(), mpv_event_tx);
         let core = Self {
             plugins,
             config,
             custom_sources,
             mpv_child,
+            mpv,
+            mpv_events: Some(mpv_event_rx),
             history: VecDeque::new(),
             volume: 70,
             muted: false,
@@ -200,14 +206,25 @@ impl Core {
         cmd_tx: mpsc::UnboundedSender<CoreCmd>,
     ) {
         let mut tick = time::interval(Duration::from_millis(700));
+        let mut mpv_events = self.mpv_events.take().expect("mpv events");
         let play_tx = spawn_play_pipeline(Arc::clone(&self.plugins), cmd_tx.clone());
         loop {
             tokio::select! {
                 _ = tick.tick() => {
                     if let Err(err) = self.poll_playback_finished(&tx, &cmd_tx).await {
-                        if !err.to_string().contains("failed to connect to mpv ipc socket") {
+                        let msg = err.to_string();
+                        if !msg.contains("mpv connection lost")
+                            && !msg.contains("mpv response timeout")
+                        {
                             let _ = tx.send(CoreEvent::Error(format!("{err:#}")));
                         }
+                    }
+                }
+                msg = mpv_events.recv() => {
+                    if let Some(MpvEvent::EndFile { reason }) = msg
+                        && reason == "error"
+                    {
+                        self.maybe_failover(self.playing_since, &cmd_tx);
                     }
                 }
                 maybe_cmd = rx.recv() => {
@@ -289,9 +306,7 @@ impl Core {
                             let _ = play_tx.send(song);
                             Ok(())
                         }
-                        CoreCmd::RawMpv(command) => {
-                            self.send_mpv(json!({ "command" : command })).await
-                        }
+                        CoreCmd::RawMpv(command) => self.mpv.cmd(command).await,
                         CoreCmd::ToggleMute => self.toggle_mute(&tx).await,
                         CoreCmd::Next => self.next(&tx).await,
                         CoreCmd::Prev => self.prev(&tx).await,
@@ -365,7 +380,8 @@ impl Core {
         let _ = self.mpv_child.kill().await;
     }
     async fn play(&mut self, song: Song, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
-        self.send_mpv(json!({ "command" : ["loadfile", song.webpage_url, "replace"] }))
+        self.mpv
+            .cmd(json!(["loadfile", song.webpage_url, "replace"]))
             .await?;
         self.history.push_front(song.clone());
         if self.history.len() > 128 {
@@ -379,14 +395,12 @@ impl Core {
         Ok(())
     }
     async fn toggle_pause(&self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
-        self.send_mpv(json!({ "command" : ["cycle", "pause"] }))
-            .await?;
+        self.mpv.cmd(json!(["cycle", "pause"])).await?;
         let _ = tx.send(CoreEvent::Paused);
         Ok(())
     }
     async fn next(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
-        self.send_mpv(json!({ "command" : ["playlist-next", "force"] }))
-            .await?;
+        self.mpv.cmd(json!(["playlist-next", "force"])).await?;
         self.last_nav = Some(std::time::Instant::now());
         let cancelled = self.fallback_pending.take().is_some();
         let _ = tx.send(if cancelled {
@@ -397,8 +411,7 @@ impl Core {
         Ok(())
     }
     async fn prev(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
-        self.send_mpv(json!({ "command" : ["playlist-prev", "force"] }))
-            .await?;
+        self.mpv.cmd(json!(["playlist-prev", "force"])).await?;
         self.last_nav = Some(std::time::Instant::now());
         let cancelled = self.fallback_pending.take().is_some();
         let _ = tx.send(if cancelled {
@@ -408,22 +421,14 @@ impl Core {
         });
         Ok(())
     }
-    async fn send_mpv(&self, message: Value) -> Result<()> {
-        let mut stream = UnixStream::connect(self.config.mpv.socket.as_str())
-            .await
-            .context("failed to connect to mpv ipc socket")?;
-        let mut payload = serde_json::to_vec(&message)?;
-        payload.push(b'\n');
-        stream.write_all(&payload).await?;
-        Ok(())
-    }
     async fn change_volume(
         &mut self,
         delta: i8,
         tx: &mpsc::UnboundedSender<CoreEvent>,
     ) -> Result<()> {
         let next = (self.volume as i16 + delta as i16).clamp(0, 130) as u8;
-        self.send_mpv(json!({ "command" : ["set_property", "volume", next] }))
+        self.mpv
+            .cmd(json!(["set_property", "volume", next]))
             .await?;
         self.volume = next;
         let _ = tx.send(CoreEvent::VolumeChanged(next));
@@ -431,81 +436,84 @@ impl Core {
     }
     async fn set_volume(&mut self, value: u8, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         let next = value.min(130);
-        self.send_mpv(json!({ "command" : ["set_property", "volume", next] }))
+        self.mpv
+            .cmd(json!(["set_property", "volume", next]))
             .await?;
         self.volume = next;
         let _ = tx.send(CoreEvent::VolumeChanged(next));
         Ok(())
     }
     async fn seek_by(&self, seconds: i32, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
-        self.send_mpv(json!({ "command" : ["seek", seconds, "relative"] }))
-            .await?;
+        self.mpv.cmd(json!(["seek", seconds, "relative"])).await?;
         let _ = tx.send(CoreEvent::Resumed);
         Ok(())
     }
     async fn toggle_mute(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
-        self.send_mpv(json!({ "command" : ["cycle", "mute"] }))
-            .await?;
+        self.mpv.cmd(json!(["cycle", "mute"])).await?;
         self.muted = !self.muted;
         let _ = tx.send(CoreEvent::MuteChanged(self.muted));
         Ok(())
+    }
+    fn maybe_failover(
+        &mut self,
+        started: Option<std::time::Instant>,
+        cmd_tx: &mpsc::UnboundedSender<CoreCmd>,
+    ) -> bool {
+        let early = started.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        let naved = match (started, self.last_nav) {
+            (Some(s), Some(n)) => n > s,
+            _ => false,
+        };
+        let Some(song) = self.history.front().cloned() else {
+            return false;
+        };
+        if !want_fallback(
+            &song,
+            early,
+            self.last_pos,
+            naved,
+            self.fallback_pending.is_some(),
+            self.failed_over.as_deref(),
+        ) {
+            return false;
+        }
+        self.fallback_pending = Some(song.id.clone());
+        let customs = std::sync::Arc::clone(&self.custom_sources);
+        let cmd_tx = cmd_tx.clone();
+        tokio::spawn(async move {
+            let fb = find_fallback(&song, &customs).await;
+            let _ = cmd_tx.send(CoreCmd::FallbackDone {
+                old_id: song.id.clone(),
+                fb,
+            });
+        });
+        true
     }
     async fn poll_playback_finished(
         &mut self,
         tx: &mpsc::UnboundedSender<CoreEvent>,
         cmd_tx: &mpsc::UnboundedSender<CoreCmd>,
     ) -> Result<()> {
-        let is_playing = !self.read_mpv_bool_property("idle-active").await?;
+        let is_playing = !crate::mpv::parse_bool(&self.mpv.get("idle-active").await?)?;
         if self.was_playing && !is_playing {
             self.was_playing = false;
             let started = self.playing_since.take();
-            let early = started.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
-            let naved = match (started, self.last_nav) {
-                (Some(s), Some(n)) => n > s,
-                _ => false,
-            };
-            if let Some(song) = self.history.front().cloned()
-                && want_fallback(
-                    &song,
-                    early,
-                    self.last_pos,
-                    naved,
-                    self.fallback_pending.is_some(),
-                    self.failed_over.as_deref(),
-                )
-            {
-                self.fallback_pending = Some(song.id.clone());
-                let customs = std::sync::Arc::clone(&self.custom_sources);
-                let cmd_tx = cmd_tx.clone();
-                tokio::spawn(async move {
-                    let fb = find_fallback(&song, &customs).await;
-                    let _ = cmd_tx.send(CoreCmd::FallbackDone {
-                        old_id: song.id.clone(),
-                        fb,
-                    });
-                });
-                return Ok(());
+            if !self.maybe_failover(started, cmd_tx) {
+                let _ = tx.send(CoreEvent::TrackFinished);
             }
-            let _ = tx.send(CoreEvent::TrackFinished);
         }
         if is_playing {
-            let position = self.read_mpv_number_property("time-pos").await?;
-            let duration = self.read_mpv_number_property("duration").await?;
+            let position = crate::mpv::parse_number_opt(&self.mpv.get("time-pos").await?);
+            let duration =
+                crate::mpv::parse_number_opt(&self.mpv.get("duration").await?).unwrap_or(0.0);
             if let Some(position) = position {
                 self.last_pos = Some(position);
-                let _ = tx.send(CoreEvent::Progress {
-                    position,
-                    duration: duration.unwrap_or(0.0),
-                });
+                let _ = tx.send(CoreEvent::Progress { position, duration });
             }
         }
         self.was_playing = is_playing;
         Ok(())
     }
-}
-#[derive(Debug, Deserialize)]
-struct MpvBoolResponse {
-    data: bool,
 }
 async fn plugin_search_query(plugins: Arc<Mutex<PluginManager>>, query: String) -> String {
     let fallback = query.clone();
@@ -560,40 +568,6 @@ fn spawn_play_pipeline(
         }
     });
     play_tx
-}
-#[derive(Debug, Deserialize)]
-struct MpvNumberResponse {
-    data: Option<f64>,
-}
-impl Core {
-    async fn read_mpv_bool_property(&self, property: &str) -> Result<bool> {
-        let mut stream = UnixStream::connect(self.config.mpv.socket.as_str())
-            .await
-            .context("failed to connect to mpv ipc socket")?;
-        let mut payload = serde_json::to_vec(&json!({ "command" : ["get_property", property] }))?;
-        payload.push(b'\n');
-        stream.write_all(&payload).await?;
-        let mut line = String::new();
-        let mut reader = BufReader::new(stream);
-        reader.read_line(&mut line).await?;
-        let parsed: MpvBoolResponse =
-            serde_json::from_str(line.trim()).context("failed to parse mpv bool response")?;
-        Ok(parsed.data)
-    }
-    async fn read_mpv_number_property(&self, property: &str) -> Result<Option<f64>> {
-        let mut stream = UnixStream::connect(self.config.mpv.socket.as_str())
-            .await
-            .context("failed to connect to mpv ipc socket")?;
-        let mut payload = serde_json::to_vec(&json!({ "command" : ["get_property", property] }))?;
-        payload.push(b'\n');
-        stream.write_all(&payload).await?;
-        let mut line = String::new();
-        let mut reader = BufReader::new(stream);
-        reader.read_line(&mut line).await?;
-        let parsed: MpvNumberResponse =
-            serde_json::from_str(line.trim()).context("failed to parse mpv numeric response")?;
-        Ok(parsed.data)
-    }
 }
 #[derive(Debug, Deserialize)]
 struct FlatSearch {
