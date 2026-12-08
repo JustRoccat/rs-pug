@@ -60,10 +60,7 @@ impl Mpv {
             .roundtrip(json!({ "command": ["get_property", property] }))
             .await?;
         if resp.get("error").and_then(|e| e.as_str()) != Some("success") {
-            anyhow::bail!(
-                "mpv: property '{property}' unavailable: {}",
-                resp.get("error").unwrap_or(&Value::Null)
-            );
+            return Ok(Value::Null);
         }
         Ok(resp.get("data").cloned().unwrap_or(Value::Null))
     }
@@ -283,6 +280,20 @@ mod tests {
                 .unwrap();
         });
         mpv.cmd(json!(["cycle", "pause"])).await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unavailable_property_returns_null() {
+        let path = sock("unavail");
+        let server = tokio::spawn(fake_mpv(
+            path.clone(),
+            vec![r#"{"error":"property unavailable"}"#.to_owned()],
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (evt_tx, _evt_rx) = mpsc::unbounded_channel();
+        let mpv = Mpv::connect(&path, evt_tx);
+        assert_eq!(mpv.get("time-pos").await.unwrap(), Value::Null);
         server.await.unwrap();
     }
 }
