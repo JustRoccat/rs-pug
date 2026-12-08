@@ -277,6 +277,7 @@ mod tests {
             webpage_url: "https://www.youtube.com/watch?v=abc".to_owned(),
             uploader: Some("Daft Punk".to_owned()),
             duration: Some(248.0),
+            origin: None,
         };
         assert!(fetch_lyrics(&song, crate::config::LyricsSource::Lrc).is_none());
     }

@@ -304,6 +304,7 @@ fn track_to_song(server: &SonumServer, track: SonumTrackDto) -> Song {
         webpage_url: format!("{}{}", server.base_url(), track.stream_url),
         uploader: Some(track.artist),
         duration: track.duration_seconds.map(|d| d as f64),
+        origin: Some("sonum".to_owned()),
     }
 }
 

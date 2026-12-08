@@ -251,6 +251,7 @@ async fn main() -> Result<()> {
                                             webpage_url: url,
                                             uploader: Some("IPC".to_string()),
                                             duration: None,
+                                            origin: None,
                                         };
                                         let _ = tx.send(CoreCmd::Play(song));
                                     }

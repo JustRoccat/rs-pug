@@ -259,6 +259,7 @@ impl Core {
                                 webpage_url: url,
                                 uploader: None,
                                 duration: None,
+                                origin: None,
                             };
                             let _ = play_tx.send(song);
                             Ok(())
@@ -809,12 +810,16 @@ async fn search_songs(
             Ok(parsed
                 .entries
                 .into_iter()
-                .map(|e| Song {
-                    id: e.id.clone(),
-                    title: e.title,
-                    webpage_url: youtube_watch_url(&e.id),
-                    uploader: e.uploader,
-                    duration: None,
+                .map(|e| {
+                    Song {
+                        id: e.id.clone(),
+                        title: e.title,
+                        webpage_url: youtube_watch_url(&e.id),
+                        uploader: e.uploader,
+                        duration: None,
+                        origin: None,
+                    }
+                    .with_origin("youtube")
                 })
                 .collect())
         }
@@ -831,7 +836,9 @@ async fn search_songs(
                         webpage_url,
                         uploader: e.uploader,
                         duration: None,
+                        origin: None,
                     }
+                    .with_origin("soundcloud")
                 })
                 .collect())
         }
@@ -844,6 +851,7 @@ async fn search_songs(
                     let parsed = run_ytdlp_flat(&format!("{prefix}{limit}:{query}"))
                         .await
                         .with_context(|| format!("source '{}'", custom.name))?;
+                    let name = custom.name.clone();
                     Ok(parsed
                         .entries
                         .into_iter()
@@ -855,7 +863,9 @@ async fn search_songs(
                                 webpage_url,
                                 uploader: e.uploader,
                                 duration: None,
+                                origin: None,
                             }
+                            .with_origin(name.clone())
                         })
                         .collect())
                 }
@@ -1032,6 +1042,7 @@ fn flat_entry_to_song(entry: FlatEntry, youtube_style: bool, fallback_artist: &s
         webpage_url,
         uploader: Some(artist),
         duration: entry.duration,
+        origin: None,
     }
 }
 pub fn scan_local_library(config: &Config) -> Vec<LocalSong> {
@@ -1232,6 +1243,7 @@ mod tests {
             webpage_url: id.to_owned(),
             uploader: None,
             duration: None,
+            origin: None,
         };
         play_tx.send(song("a")).unwrap();
         play_tx.send(song("b")).unwrap();
@@ -1265,6 +1277,7 @@ mod tests {
                 webpage_url: "u".to_owned(),
                 uploader: None,
                 duration: None,
+                origin: None,
             },
             Song {
                 id: "1".to_owned(),
@@ -1272,6 +1285,7 @@ mod tests {
                 webpage_url: "u".to_owned(),
                 uploader: None,
                 duration: None,
+                origin: None,
             },
             Song {
                 id: "1".to_owned(),
@@ -1279,6 +1293,7 @@ mod tests {
                 webpage_url: "http://x".to_owned(),
                 uploader: Some("u".to_owned()),
                 duration: Some(12.0),
+                origin: None,
             },
             Song {
                 id: "2".to_owned(),
@@ -1286,6 +1301,7 @@ mod tests {
                 webpage_url: "http://y".to_owned(),
                 uploader: None,
                 duration: None,
+                origin: None,
             },
         ];
         let kept = filter_command_songs(songs, 1);

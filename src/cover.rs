@@ -375,6 +375,7 @@ mod tests {
             webpage_url: webpage_url.to_owned(),
             uploader: Some("A".to_owned()),
             duration: None,
+            origin: None,
         }
     }
 

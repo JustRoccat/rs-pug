@@ -111,6 +111,8 @@ pub struct Song {
     pub uploader: Option<String>,
     #[serde(default)]
     pub duration: Option<f64>,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Album {
@@ -220,10 +222,15 @@ impl From<&LocalSong> for Song {
             webpage_url: ls.path.clone(),
             uploader: Some(ls.artist.clone()),
             duration: Some(ls.duration),
+            origin: None,
         }
     }
 }
 impl Song {
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = Some(origin.into());
+        self
+    }
     pub fn subtitle(&self) -> String {
         let artist = self
             .uploader
@@ -870,6 +877,15 @@ mod tests {
 
     fn has_albums_tab(app: &App) -> bool {
         app.main_tabs.iter().any(|tab| tab.id == "albums")
+    }
+
+    #[test]
+    fn song_origin_missing_stays_none() {
+        let raw = r#"{"id":"1","title":"t","webpage_url":"u"}"#;
+        let song: Song = serde_json::from_str(raw).unwrap();
+        assert_eq!(song.origin, None);
+        let tagged = song.with_origin("youtube");
+        assert_eq!(tagged.origin.as_deref(), Some("youtube"));
     }
 
     #[test]

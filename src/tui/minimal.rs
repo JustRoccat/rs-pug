@@ -444,6 +444,7 @@ mod tests {
             webpage_url: "u".to_owned(),
             uploader: Some("A".to_owned()),
             duration: Some(60.0),
+            origin: None,
         });
         let mut raw = image::RgbaImage::new(512, 512);
         for (x, y, px) in raw.enumerate_pixels_mut() {
@@ -495,6 +496,7 @@ mod tests {
             webpage_url: "u".to_owned(),
             uploader: Some("A".to_owned()),
             duration: Some(60.0),
+            origin: None,
         });
         let mut raw = image::RgbaImage::new(512, 512);
         for (x, y, px) in raw.enumerate_pixels_mut() {

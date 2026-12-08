@@ -466,6 +466,7 @@ impl DbStorage {
                                 webpage_url: s_id.clone(),
                                 uploader: Some(row.get(1)?),
                                 duration: row.get(3)?,
+                                origin: None,
                             })
                         },
                     ) {
@@ -484,6 +485,7 @@ impl DbStorage {
                                     webpage_url: row.get(1)?,
                                     uploader: row.get(2)?,
                                     duration: row.get(3)?,
+                                    origin: None,
                                 })
                             },
                         )
@@ -561,6 +563,7 @@ impl DbStorage {
                             webpage_url: s_id.clone(),
                             uploader: Some(row.get(1)?),
                             duration: row.get(3)?,
+                            origin: None,
                         })
                     },
                 ) {
@@ -577,6 +580,7 @@ impl DbStorage {
                             webpage_url: row.get(1)?,
                             uploader: row.get(2)?,
                             duration: row.get(3)?,
+                            origin: None,
                         })
                     },
                 ) {
