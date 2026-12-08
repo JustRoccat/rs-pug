@@ -6,6 +6,7 @@
 Terminal music player. YouTube, SoundCloud, local files, and your own [Sonum](https://github.com/JustRoccat/Sonum) server. No browser.
 
 ![demo](./screenshots/00-image.png)
+This screenshot above is using minimal ui lua from all-rspug repo!
 
 ## Install
 
@@ -56,5 +57,7 @@ Linux and Termux tested. WSL2 should work. Anywhere mpv and yt-dlp run.
 
 ![demo](./screenshots/01-image.png)
 ![demo](./screenshots/02-image.png)
+This screenshot above is using minimal ui lua from all-rspug repo!
+
 ![demo](./screenshots/03-image.png)
 ![demo](./screenshots/04-image.png)
