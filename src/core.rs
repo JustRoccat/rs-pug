@@ -388,16 +388,24 @@ impl Core {
         self.send_mpv(json!({ "command" : ["playlist-next", "force"] }))
             .await?;
         self.last_nav = Some(std::time::Instant::now());
-        self.fallback_pending = None;
-        let _ = tx.send(CoreEvent::Resumed);
+        let cancelled = self.fallback_pending.take().is_some();
+        let _ = tx.send(if cancelled {
+            CoreEvent::TrackFinished
+        } else {
+            CoreEvent::Resumed
+        });
         Ok(())
     }
     async fn prev(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         self.send_mpv(json!({ "command" : ["playlist-prev", "force"] }))
             .await?;
         self.last_nav = Some(std::time::Instant::now());
-        self.fallback_pending = None;
-        let _ = tx.send(CoreEvent::Resumed);
+        let cancelled = self.fallback_pending.take().is_some();
+        let _ = tx.send(if cancelled {
+            CoreEvent::TrackFinished
+        } else {
+            CoreEvent::Resumed
+        });
         Ok(())
     }
     async fn send_mpv(&self, message: Value) -> Result<()> {
