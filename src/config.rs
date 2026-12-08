@@ -442,7 +442,7 @@ pub fn next_source(current: SearchSource, len: usize) -> SearchSource {
             if len > 0 {
                 SearchSource::Custom(0)
             } else {
-                SearchSource::YouTube
+                SearchSource::Unified
             }
         }
         SearchSource::Custom(i) => {
@@ -450,7 +450,7 @@ pub fn next_source(current: SearchSource, len: usize) -> SearchSource {
             if next < len {
                 SearchSource::Custom(next as u8)
             } else {
-                SearchSource::YouTube
+                SearchSource::Unified
             }
         }
         SearchSource::Unified => SearchSource::YouTube,
@@ -1232,7 +1232,7 @@ command = ["/bin/echo", "{query}"]
             next_source(SearchSource::YouTube, 0),
             SearchSource::SoundCloud
         );
-        assert_eq!(next_source(SearchSource::Sonum, 0), SearchSource::YouTube);
+        assert_eq!(next_source(SearchSource::Sonum, 0), SearchSource::Unified);
         assert_eq!(next_source(SearchSource::Sonum, 2), SearchSource::Custom(0));
         assert_eq!(
             next_source(SearchSource::Custom(0), 2),
@@ -1240,15 +1240,15 @@ command = ["/bin/echo", "{query}"]
         );
         assert_eq!(
             next_source(SearchSource::Custom(1), 2),
-            SearchSource::YouTube
+            SearchSource::Unified
         );
         assert_eq!(
             next_source(SearchSource::Custom(9), 2),
-            SearchSource::YouTube
+            SearchSource::Unified
         );
     }
     #[test]
-    fn unified_resolves_and_stays_out_of_cycle() {
+    fn unified_resolves_and_cycles_last() {
         let customs: Vec<CustomSource> = Vec::new();
         assert_eq!(
             resolve_source_name(Some("unified"), &customs),
@@ -1260,10 +1260,11 @@ command = ["/bin/echo", "{query}"]
         );
         assert_eq!(source_label(SearchSource::Unified, &customs), "Unified");
         assert_eq!(next_source(SearchSource::Unified, 2), SearchSource::YouTube);
+        assert_eq!(next_source(SearchSource::Unified, 0), SearchSource::YouTube);
         assert_eq!(next_source(SearchSource::Sonum, 2), SearchSource::Custom(0));
         assert_eq!(
             next_source(SearchSource::Custom(1), 2),
-            SearchSource::YouTube
+            SearchSource::Unified
         );
         assert!(available_source_names(&customs).contains(&"unified".to_owned()));
     }
