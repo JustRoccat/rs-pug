@@ -29,6 +29,8 @@ AUR is unmaintained right now. If you want to take it over, open an issue. crate
 
 Plays music from a few places in one UI: YouTube, SoundCloud, Sonum, local files. When YouTube breaks (and it does, see below), you just switch source instead of waiting for a fix.
 
+Yes we support podcasts, radio and literally anything u connect, there are premade sources scripts here: [all-rspug](https://github.com/JustRoccat/all-rspug/)
+
 Library and playlists live in SQLite, with search that actually finds things. Queue, track, position, volume all come back after restart.
 
 Sound-wise: 10-band EQ with presets, loudnorm, replaygain, gapless. There is an FFT visualizer and a minimal mode if you want it quiet.
