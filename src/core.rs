@@ -65,6 +65,10 @@ pub enum CoreCmd {
         index: usize,
         songs: Vec<Song>,
     },
+    FallbackDone {
+        old_id: String,
+        fb: Option<Song>,
+    },
 }
 
 #[derive(Debug)]
@@ -73,13 +77,24 @@ pub enum CoreEvent {
     AlbumSearchDone(Vec<crate::model::Album>),
     SearchFailed(String),
     AlbumSearchFailed(String),
-    AlbumExpanded { index: usize, songs: Vec<Song> },
+    AlbumExpanded {
+        index: usize,
+        songs: Vec<Song>,
+    },
     AlbumExpandFailed(String),
     Started(Song),
     Paused,
     Resumed,
     TrackFinished,
-    Progress { position: f64, duration: f64 },
+    YtFallback {
+        old_id: String,
+        song: Song,
+        label: String,
+    },
+    Progress {
+        position: f64,
+        duration: f64,
+    },
     VolumeChanged(u8),
     MuteChanged(bool),
     Error(String),
@@ -95,6 +110,11 @@ pub struct Core {
     volume: u8,
     muted: bool,
     was_playing: bool,
+    playing_since: Option<std::time::Instant>,
+    failed_over: Option<String>,
+    fallback_pending: Option<String>,
+    last_nav: Option<std::time::Instant>,
+    last_pos: Option<f64>,
     plugins: Arc<Mutex<PluginManager>>,
 }
 
@@ -164,6 +184,11 @@ impl Core {
             volume: 70,
             muted: false,
             was_playing: false,
+            playing_since: None,
+            failed_over: None,
+            fallback_pending: None,
+            last_nav: None,
+            last_pos: None,
         };
         Ok(core)
     }
@@ -179,7 +204,7 @@ impl Core {
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    if let Err(err) = self.poll_playback_finished(&tx).await {
+                    if let Err(err) = self.poll_playback_finished(&tx, &cmd_tx).await {
                         if !err.to_string().contains("failed to connect to mpv ipc socket") {
                             let _ = tx.send(CoreEvent::Error(format!("{err:#}")));
                         }
@@ -303,6 +328,32 @@ impl Core {
                             Ok(())
                         }
                         CoreCmd::HandlePlayReady(song) => self.play(song, &tx).await,
+                        CoreCmd::FallbackDone { old_id, fb } => {
+                            if self.fallback_pending.as_deref() != Some(old_id.as_str()) {
+                                Ok(())
+                            } else {
+                                self.fallback_pending = None;
+                                match fb {
+                                    Some(song) => {
+                                        let label = origin_label(song.origin.as_deref());
+                                        self.failed_over = Some(old_id.clone());
+                                        let play = self.play(song.clone(), &tx).await;
+                                        if play.is_ok() {
+                                            let _ = tx.send(CoreEvent::YtFallback {
+                                                old_id,
+                                                song,
+                                                label,
+                                            });
+                                        }
+                                        play
+                                    }
+                                    None => {
+                                        let _ = tx.send(CoreEvent::TrackFinished);
+                                        Ok(())
+                                    }
+                                }
+                            }
+                        }
                         CoreCmd::Quit => break,
                     };
                     if let Err(err) = res {
@@ -321,6 +372,9 @@ impl Core {
             self.history.pop_back();
         }
         self.was_playing = true;
+        self.playing_since = Some(std::time::Instant::now());
+        self.fallback_pending = None;
+        self.last_pos = None;
         let _ = tx.send(CoreEvent::Started(song));
         Ok(())
     }
@@ -330,15 +384,19 @@ impl Core {
         let _ = tx.send(CoreEvent::Paused);
         Ok(())
     }
-    async fn next(&self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+    async fn next(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         self.send_mpv(json!({ "command" : ["playlist-next", "force"] }))
             .await?;
+        self.last_nav = Some(std::time::Instant::now());
+        self.fallback_pending = None;
         let _ = tx.send(CoreEvent::Resumed);
         Ok(())
     }
-    async fn prev(&self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+    async fn prev(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         self.send_mpv(json!({ "command" : ["playlist-prev", "force"] }))
             .await?;
+        self.last_nav = Some(std::time::Instant::now());
+        self.fallback_pending = None;
         let _ = tx.send(CoreEvent::Resumed);
         Ok(())
     }
@@ -387,15 +445,46 @@ impl Core {
     async fn poll_playback_finished(
         &mut self,
         tx: &mpsc::UnboundedSender<CoreEvent>,
+        cmd_tx: &mpsc::UnboundedSender<CoreCmd>,
     ) -> Result<()> {
         let is_playing = !self.read_mpv_bool_property("idle-active").await?;
         if self.was_playing && !is_playing {
+            self.was_playing = false;
+            let started = self.playing_since.take();
+            let early = started.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+            let naved = match (started, self.last_nav) {
+                (Some(s), Some(n)) => n > s,
+                _ => false,
+            };
+            if let Some(song) = self.history.front().cloned()
+                && want_fallback(
+                    &song,
+                    early,
+                    self.last_pos,
+                    naved,
+                    self.fallback_pending.is_some(),
+                    self.failed_over.as_deref(),
+                )
+            {
+                self.fallback_pending = Some(song.id.clone());
+                let customs = std::sync::Arc::clone(&self.custom_sources);
+                let cmd_tx = cmd_tx.clone();
+                tokio::spawn(async move {
+                    let fb = find_fallback(&song, &customs).await;
+                    let _ = cmd_tx.send(CoreCmd::FallbackDone {
+                        old_id: song.id.clone(),
+                        fb,
+                    });
+                });
+                return Ok(());
+            }
             let _ = tx.send(CoreEvent::TrackFinished);
         }
         if is_playing {
             let position = self.read_mpv_number_property("time-pos").await?;
             let duration = self.read_mpv_number_property("duration").await?;
             if let Some(position) = position {
+                self.last_pos = Some(position);
                 let _ = tx.send(CoreEvent::Progress {
                     position,
                     duration: duration.unwrap_or(0.0),
@@ -939,12 +1028,11 @@ fn per_src(limit: u8, n: usize) -> usize {
     (limit.max(1) as usize / n.max(1)).max(3)
 }
 
-fn norm_key(title: &str, uploader: Option<&str>) -> String {
-    let raw = format!("{} {}", title, uploader.unwrap_or("")).to_lowercase();
-    let mut flat = String::with_capacity(raw.len());
+fn strip_brackets(s: &str) -> String {
+    let mut flat = String::with_capacity(s.len());
     let mut paren = 0u32;
     let mut bracket = 0u32;
-    for c in raw.chars() {
+    for c in s.chars() {
         match c {
             '(' => paren += 1,
             ')' => paren = paren.saturating_sub(1),
@@ -957,14 +1045,101 @@ fn norm_key(title: &str, uploader: Option<&str>) -> String {
             }
         }
     }
-    let flat = flat.replace("- topic", " ");
-    let flat = flat.replace("official video", " ");
-    let mut toks: Vec<&str> = flat
+    flat
+}
+
+fn drop_phrases(s: &str) -> String {
+    s.replace("- topic", " ").replace("official video", " ")
+}
+
+fn tune_toks(title: &str, uploader: Option<&str>) -> Vec<String> {
+    let raw = format!("{} {}", title, uploader.unwrap_or("")).to_lowercase();
+    let flat = drop_phrases(&strip_brackets(&raw));
+    let mut toks: Vec<String> = flat
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
+        .map(str::to_owned)
         .collect();
     toks.sort_unstable();
-    toks.join(" ")
+    toks.dedup();
+    toks
+}
+
+fn norm_key(title: &str, uploader: Option<&str>) -> String {
+    tune_toks(title, uploader).join(" ")
+}
+
+fn clean_q(title: &str, uploader: Option<&str>) -> String {
+    let raw = format!("{} {}", title, uploader.unwrap_or("")).to_lowercase();
+    drop_phrases(&strip_brackets(&raw))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn titles_match(qt: &str, qu: Option<&str>, ct: &str, cu: Option<&str>, strict: bool) -> bool {
+    let a = tune_toks(qt, qu);
+    let b = tune_toks(ct, cu);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if strict {
+        return a == b;
+    }
+    a == b || a.iter().all(|t| b.contains(t)) || b.iter().all(|t| a.contains(t))
+}
+
+fn dur_ok(orig: Option<f64>, cand: Option<f64>) -> bool {
+    match (orig, cand) {
+        (Some(a), Some(b)) => (a - b).abs() <= (a * 0.05).max(10.0),
+        _ => false,
+    }
+}
+
+fn song_match(orig: &Song, cand: &Song) -> bool {
+    let strict = orig.duration.is_none() || cand.duration.is_none();
+    if !titles_match(
+        &orig.title,
+        orig.uploader.as_deref(),
+        &cand.title,
+        cand.uploader.as_deref(),
+        strict,
+    ) {
+        return false;
+    }
+    strict || dur_ok(orig.duration, cand.duration)
+}
+
+fn is_yt(song: &Song) -> bool {
+    match song.origin.as_deref() {
+        Some(o) => o.eq_ignore_ascii_case("youtube"),
+        None => {
+            let u = song.webpage_url.to_lowercase();
+            u.contains("youtube") || u.contains("youtu.be")
+        }
+    }
+}
+
+fn want_fallback(
+    song: &Song,
+    early: bool,
+    pos: Option<f64>,
+    naved: bool,
+    pending: bool,
+    done: Option<&str>,
+) -> bool {
+    let played = pos.is_some_and(|p| p >= 5.0);
+    early && !played && !naved && !pending && done != Some(song.id.as_str()) && is_yt(song)
+}
+
+fn origin_label(origin: Option<&str>) -> String {
+    match origin.map(str::to_lowercase).as_deref() {
+        Some("soundcloud") => "SoundCloud".to_owned(),
+        Some("sonum") => "Sonum".to_owned(),
+        Some("youtube") => "YouTube".to_owned(),
+        Some(o) => o.to_owned(),
+        None => "fallback".to_owned(),
+    }
 }
 
 fn interleave<T>(lists: Vec<Vec<T>>, limit: usize) -> Vec<T> {
@@ -1003,7 +1178,7 @@ fn merge_songs(lists: Vec<Vec<Song>>, limit: usize) -> Vec<Song> {
     out
 }
 
-async fn run_jobs<T, Fut>(jobs: Vec<(usize, Fut)>) -> Vec<Vec<T>>
+async fn run_jobs<T, Fut>(jobs: Vec<(usize, Fut)>) -> Vec<(usize, Vec<T>)>
 where
     T: Send + 'static,
     Fut: std::future::Future<Output = Result<Vec<T>>> + Send + 'static,
@@ -1026,7 +1201,7 @@ where
         }
     }
     hit.sort_by_key(|(idx, _)| *idx);
-    hit.into_iter().map(|(_, v)| v).collect()
+    hit
 }
 
 async fn search_unified(
@@ -1049,19 +1224,22 @@ async fn search_unified(
         let c = std::sync::Arc::clone(customs);
         jobs.push((idx, async move { search_single(per, q, src, &c).await }));
     }
-    let mut lists = run_jobs(jobs).await;
-    if lists.is_empty() {
+    let mut hit = run_jobs(jobs).await;
+    if hit.is_empty() {
         anyhow::bail!("unified search: all sources failed");
     }
-    for (songs, src) in lists.iter_mut().zip(srcs) {
-        let name = crate::config::source_persist_name(src, customs);
+    for (idx, songs) in hit.iter_mut() {
+        let name = crate::config::source_persist_name(srcs[*idx], customs);
         for s in songs.iter_mut() {
             if s.origin.is_none() {
                 s.origin = Some(name.clone());
             }
         }
     }
-    Ok(merge_songs(lists, limit.max(1) as usize))
+    Ok(merge_songs(
+        hit.into_iter().map(|(_, v)| v).collect(),
+        limit.max(1) as usize,
+    ))
 }
 
 async fn search_unified_albums(
@@ -1091,11 +1269,56 @@ async fn search_unified_albums(
             async move { search_single_album(per, q, src, &c).await },
         ));
     }
-    let lists = run_jobs(jobs).await;
-    if lists.is_empty() {
+    let hit = run_jobs(jobs).await;
+    if hit.is_empty() {
         anyhow::bail!("unified search: all sources failed");
     }
-    Ok(interleave(lists, limit.max(1) as usize))
+    Ok(interleave(
+        hit.into_iter().map(|(_, v)| v).collect(),
+        limit.max(1) as usize,
+    ))
+}
+
+const FALLBACK_LIMIT: u8 = 5;
+
+fn fallback_srcs(customs: &[crate::config::CustomSource]) -> Vec<crate::config::SearchSource> {
+    use crate::config::SearchSource;
+    let mut srcs = vec![SearchSource::SoundCloud, SearchSource::Sonum];
+    srcs.extend((0..customs.len()).map(|i| SearchSource::Custom(i as u8)));
+    srcs
+}
+
+async fn find_fallback(
+    song: &Song,
+    customs: &std::sync::Arc<Vec<crate::config::CustomSource>>,
+) -> Option<Song> {
+    let q = clean_q(&song.title, song.uploader.as_deref());
+    if q.is_empty() {
+        return None;
+    }
+    let srcs = fallback_srcs(customs);
+    let mut jobs = Vec::new();
+    for (idx, src) in srcs.iter().enumerate() {
+        let src = *src;
+        let q = q.clone();
+        let c = std::sync::Arc::clone(customs);
+        jobs.push((idx, async move {
+            search_single(FALLBACK_LIMIT, q, src, &c).await
+        }));
+    }
+    for (idx, songs) in run_jobs(jobs).await {
+        let name = crate::config::source_persist_name(srcs[idx], customs);
+        for cand in &songs {
+            if song_match(song, cand) {
+                let mut fb = cand.clone();
+                if fb.origin.is_none() {
+                    fb.origin = Some(name.clone());
+                }
+                return Some(fb);
+            }
+        }
+    }
+    None
 }
 
 async fn search_video_albums(
@@ -1667,10 +1890,12 @@ mod tests {
             (1, mock_songs(false, vec![])),
             (2, mock_songs(true, vec!["c".to_owned()])),
         ];
-        let lists = run_jobs(jobs).await;
-        assert_eq!(lists.len(), 2);
-        assert_eq!(lists[0][0].title, "a");
-        assert_eq!(lists[1][0].title, "c");
+        let hit = run_jobs(jobs).await;
+        assert_eq!(hit.len(), 2);
+        assert_eq!(hit[0].0, 0);
+        assert_eq!(hit[0].1[0].title, "a");
+        assert_eq!(hit[1].0, 2);
+        assert_eq!(hit[1].1[0].title, "c");
     }
     #[tokio::test]
     async fn run_jobs_empty_when_all_fail() {
@@ -1679,5 +1904,109 @@ mod tests {
             (1, mock_songs(false, vec![])),
         ];
         assert!(run_jobs(jobs).await.is_empty());
+    }
+    #[test]
+    fn dur_ok_matches_spec_tolerance() {
+        assert!(dur_ok(Some(180.0), Some(185.0)));
+        assert!(!dur_ok(Some(180.0), Some(240.0)));
+        assert!(!dur_ok(None, Some(185.0)));
+        assert!(!dur_ok(Some(180.0), None));
+    }
+    #[test]
+    fn titles_match_strict_needs_same_set() {
+        assert!(titles_match(
+            "Wish",
+            Some("Floyd"),
+            "Floyd - Wish",
+            None,
+            true
+        ));
+        assert!(titles_match(
+            "Wish",
+            Some("Floyd"),
+            "Floyd - Wish (Live)",
+            None,
+            true
+        ));
+        assert!(!titles_match(
+            "Wish",
+            Some("Floyd"),
+            "Floyd - Wish live",
+            None,
+            true
+        ));
+        assert!(titles_match(
+            "Wish",
+            Some("Floyd"),
+            "Floyd - Wish live",
+            None,
+            false
+        ));
+    }
+    fn yt_song(id: &str) -> Song {
+        Song {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            webpage_url: "https://www.youtube.com/watch?v=x".to_owned(),
+            uploader: None,
+            duration: Some(180.0),
+            origin: Some("youtube".to_owned()),
+        }
+    }
+    #[test]
+    fn song_match_needs_time_and_title() {
+        let orig = yt_song("a");
+        let mut close = ts("a", None);
+        close.duration = Some(185.0);
+        assert!(song_match(&orig, &close));
+        let mut far = ts("a", None);
+        far.duration = Some(240.0);
+        assert!(!song_match(&orig, &far));
+        let mut other = ts("b", None);
+        other.duration = Some(181.0);
+        assert!(!song_match(&orig, &other));
+    }
+    #[test]
+    fn is_yt_covers_unset_origin() {
+        assert!(is_yt(&yt_song("a")));
+        let mut sc = yt_song("a");
+        sc.origin = Some("soundcloud".to_owned());
+        assert!(!is_yt(&sc));
+        let mut bare = yt_song("a");
+        bare.origin = None;
+        assert!(is_yt(&bare));
+        bare.webpage_url = "https://example.com/x".to_owned();
+        assert!(!is_yt(&bare));
+    }
+    #[test]
+    fn want_fallback_guards_double_and_naved() {
+        let song = yt_song("a");
+        assert!(want_fallback(&song, true, None, false, false, None));
+        assert!(!want_fallback(&song, false, None, false, false, None));
+        assert!(!want_fallback(&song, true, Some(30.0), false, false, None));
+        assert!(!want_fallback(&song, true, None, true, false, None));
+        assert!(!want_fallback(&song, true, None, false, true, None));
+        assert!(!want_fallback(&song, true, None, false, false, Some("a")));
+        let mut sc = song.clone();
+        sc.origin = Some("soundcloud".to_owned());
+        assert!(!want_fallback(&sc, true, None, false, false, None));
+    }
+    #[test]
+    fn fallback_srcs_skip_youtube_and_unified() {
+        use crate::config::{CustomSource, CustomSourceKind, SearchSource};
+        let customs = vec![CustomSource {
+            name: "Script".to_owned(),
+            albums: false,
+            kind: CustomSourceKind::Command {
+                command: vec!["/bin/echo".to_owned()],
+                timeout_secs: 15,
+            },
+        }];
+        let srcs = fallback_srcs(&customs);
+        assert!(!srcs.contains(&SearchSource::YouTube));
+        assert!(!srcs.contains(&SearchSource::Unified));
+        assert!(srcs.contains(&SearchSource::SoundCloud));
+        assert!(srcs.contains(&SearchSource::Sonum));
+        assert!(srcs.contains(&SearchSource::Custom(0)));
     }
 }

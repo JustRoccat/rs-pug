@@ -111,6 +111,18 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
             app.set_flash(format!("Now playing: {} ({})", song.title, song.id), 4);
             None
         }
+        CoreEvent::YtFallback {
+            old_id,
+            song,
+            label,
+        } => {
+            if let Some(pos) = app.queue.iter().position(|s| s.id == old_id) {
+                app.queue[pos] = song.clone();
+            }
+            persist_session(app);
+            app.set_flash(format!("YT failed, playing from {label}"), 4);
+            None
+        }
         CoreEvent::Paused => {
             app.player_state = if app.player_state == PlayerState::Paused {
                 PlayerState::Playing
