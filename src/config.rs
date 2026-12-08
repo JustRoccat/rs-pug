@@ -301,6 +301,7 @@ pub enum SearchSource {
     SoundCloud,
     Sonum,
     Custom(u8),
+    Unified,
 }
 pub const MAX_CUSTOM_SOURCES: usize = 255;
 pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 15;
@@ -371,13 +372,14 @@ pub fn source_names_equal(a: &str, b: &str) -> bool {
     normalize_source_name(a) == normalize_source_name(b)
 }
 fn is_builtin_name(normalized: &str) -> bool {
-    matches!(normalized, "youtube" | "soundcloud" | "sonum")
+    matches!(normalized, "youtube" | "soundcloud" | "sonum" | "unified")
 }
 pub fn available_source_names(customs: &[CustomSource]) -> Vec<String> {
     let mut names = vec![
         "youtube".to_owned(),
         "soundcloud".to_owned(),
         "sonum".to_owned(),
+        "unified".to_owned(),
     ];
     names.extend(customs.iter().map(|c| c.name.clone()));
     names
@@ -399,6 +401,9 @@ pub fn resolve_source_name(raw: Option<&str>, customs: &[CustomSource]) -> Searc
     if normalized == "sonum" {
         return SearchSource::Sonum;
     }
+    if normalized == "unified" {
+        return SearchSource::Unified;
+    }
     customs
         .iter()
         .position(|c| source_names_equal(&c.name, name))
@@ -410,6 +415,7 @@ pub fn source_persist_name(source: SearchSource, customs: &[CustomSource]) -> St
         SearchSource::YouTube => "youtube".to_owned(),
         SearchSource::SoundCloud => "soundcloud".to_owned(),
         SearchSource::Sonum => "sonum".to_owned(),
+        SearchSource::Unified => "unified".to_owned(),
         SearchSource::Custom(i) => customs
             .get(i as usize)
             .map(|c| c.name.clone())
@@ -421,6 +427,7 @@ pub fn source_label(source: SearchSource, customs: &[CustomSource]) -> String {
         SearchSource::YouTube => "YouTube".to_owned(),
         SearchSource::SoundCloud => "SoundCloud".to_owned(),
         SearchSource::Sonum => "Sonum".to_owned(),
+        SearchSource::Unified => "Unified".to_owned(),
         SearchSource::Custom(i) => customs
             .get(i as usize)
             .map(|c| c.name.clone())
@@ -446,6 +453,7 @@ pub fn next_source(current: SearchSource, len: usize) -> SearchSource {
                 SearchSource::YouTube
             }
         }
+        SearchSource::Unified => SearchSource::YouTube,
     }
 }
 pub fn custom_source_for(source: SearchSource, customs: &[CustomSource]) -> Option<&CustomSource> {
@@ -1238,6 +1246,26 @@ command = ["/bin/echo", "{query}"]
             next_source(SearchSource::Custom(9), 2),
             SearchSource::YouTube
         );
+    }
+    #[test]
+    fn unified_resolves_and_stays_out_of_cycle() {
+        let customs: Vec<CustomSource> = Vec::new();
+        assert_eq!(
+            resolve_source_name(Some("unified"), &customs),
+            SearchSource::Unified
+        );
+        assert_eq!(
+            source_persist_name(SearchSource::Unified, &customs),
+            "unified"
+        );
+        assert_eq!(source_label(SearchSource::Unified, &customs), "Unified");
+        assert_eq!(next_source(SearchSource::Unified, 2), SearchSource::YouTube);
+        assert_eq!(next_source(SearchSource::Sonum, 2), SearchSource::Custom(0));
+        assert_eq!(
+            next_source(SearchSource::Custom(1), 2),
+            SearchSource::YouTube
+        );
+        assert!(available_source_names(&customs).contains(&"unified".to_owned()));
     }
     #[test]
     fn source_persist_name_uses_declared_name() {

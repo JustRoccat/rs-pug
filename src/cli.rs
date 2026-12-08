@@ -5,7 +5,7 @@ pub struct Args {
     #[arg(
         short,
         long,
-        help = "Search source: youtube, soundcloud, sonum, or a custom source name from config"
+        help = "Search source: youtube, soundcloud, sonum, unified, or a custom source name from config"
     )]
     pub source: Option<String>,
     #[arg(long)]
@@ -83,10 +83,12 @@ pub fn resolve_cli_source(
 ) -> Result<crate::config::SearchSource, String> {
     let source = crate::config::resolve_source_name(Some(name), customs);
     let known = crate::config::normalize_source_name(name);
-    let is_known = matches!(known.as_str(), "youtube" | "soundcloud" | "sonum")
-        || customs
-            .iter()
-            .any(|c| crate::config::source_names_equal(&c.name, name));
+    let is_known = matches!(
+        known.as_str(),
+        "youtube" | "soundcloud" | "sonum" | "unified"
+    ) || customs
+        .iter()
+        .any(|c| crate::config::source_names_equal(&c.name, name));
     if is_known {
         Ok(source)
     } else {
@@ -120,6 +122,10 @@ mod tests {
         assert_eq!(
             resolve_cli_source("  MY SCRIPT ", &customs).unwrap(),
             SearchSource::Custom(0)
+        );
+        assert_eq!(
+            resolve_cli_source("Unified", &customs).unwrap(),
+            SearchSource::Unified
         );
     }
     #[test]

@@ -802,8 +802,21 @@ async fn search_songs(
     source: crate::config::SearchSource,
     customs: &std::sync::Arc<Vec<crate::config::CustomSource>>,
 ) -> Result<Vec<Song>> {
+    if matches!(source, crate::config::SearchSource::Unified) {
+        return search_unified(limit, query, customs).await;
+    }
+    search_single(limit, query, source, customs).await
+}
+
+async fn search_single(
+    limit: u8,
+    query: String,
+    source: crate::config::SearchSource,
+    customs: &std::sync::Arc<Vec<crate::config::CustomSource>>,
+) -> Result<Vec<Song>> {
     use crate::config::{CustomSourceKind, SearchSource};
     match source {
+        SearchSource::Unified => anyhow::bail!("unified search cannot nest"),
         SearchSource::Sonum => crate::sonum::search_songs(limit, query).await,
         SearchSource::YouTube => {
             let parsed = run_ytdlp_flat(&format!("ytsearch{limit}:{query}")).await?;
@@ -883,8 +896,21 @@ async fn search_albums(
     source: crate::config::SearchSource,
     customs: &std::sync::Arc<Vec<crate::config::CustomSource>>,
 ) -> Result<Vec<crate::model::Album>> {
+    if matches!(source, crate::config::SearchSource::Unified) {
+        return search_unified_albums(limit, query, customs).await;
+    }
+    search_single_album(limit, query, source, customs).await
+}
+
+async fn search_single_album(
+    limit: u8,
+    query: String,
+    source: crate::config::SearchSource,
+    customs: &std::sync::Arc<Vec<crate::config::CustomSource>>,
+) -> Result<Vec<crate::model::Album>> {
     use crate::config::{CustomSourceKind, SearchSource};
     match source {
+        SearchSource::Unified => anyhow::bail!("unified search cannot nest"),
         SearchSource::Sonum => crate::sonum::search_albums(limit, query).await,
         SearchSource::YouTube => search_youtube_playlist_albums(limit, &query).await,
         // scsearch yields tracks only cause soundcloud exposes no playlist search to ytdlp, ytdlp stupid
@@ -905,6 +931,171 @@ async fn search_albums(
             }
         }
     }
+}
+
+const UNIFIED_TIMEOUT_SECS: u64 = 8;
+
+fn per_src(limit: u8, n: usize) -> usize {
+    (limit.max(1) as usize / n.max(1)).max(3)
+}
+
+fn norm_key(title: &str, uploader: Option<&str>) -> String {
+    let raw = format!("{} {}", title, uploader.unwrap_or("")).to_lowercase();
+    let mut flat = String::with_capacity(raw.len());
+    let mut paren = 0u32;
+    let mut bracket = 0u32;
+    for c in raw.chars() {
+        match c {
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            _ => {
+                if paren == 0 && bracket == 0 {
+                    flat.push(c);
+                }
+            }
+        }
+    }
+    let flat = flat.replace("- topic", " ");
+    let flat = flat.replace("official video", " ");
+    let mut toks: Vec<&str> = flat
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    toks.sort_unstable();
+    toks.join(" ")
+}
+
+fn interleave<T>(lists: Vec<Vec<T>>, limit: usize) -> Vec<T> {
+    let mut iters: Vec<_> = lists.into_iter().map(|l| l.into_iter()).collect();
+    let mut out = Vec::new();
+    while out.len() < limit {
+        let mut moved = false;
+        for it in iters.iter_mut() {
+            if out.len() >= limit {
+                break;
+            }
+            if let Some(v) = it.next() {
+                out.push(v);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    out
+}
+
+fn merge_songs(lists: Vec<Vec<Song>>, limit: usize) -> Vec<Song> {
+    let total: usize = lists.iter().map(|l| l.len()).sum();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for s in interleave(lists, total) {
+        if seen.insert(norm_key(&s.title, s.uploader.as_deref())) {
+            out.push(s);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+async fn run_jobs<T, Fut>(jobs: Vec<(usize, Fut)>) -> Vec<Vec<T>>
+where
+    T: Send + 'static,
+    Fut: std::future::Future<Output = Result<Vec<T>>> + Send + 'static,
+{
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, fut) in jobs {
+        set.spawn(async move {
+            let hit =
+                match tokio::time::timeout(Duration::from_secs(UNIFIED_TIMEOUT_SECS), fut).await {
+                    Ok(Ok(v)) => Some(v),
+                    _ => None,
+                };
+            (idx, hit)
+        });
+    }
+    let mut hit: Vec<(usize, Vec<T>)> = Vec::new();
+    while let Some(done) = set.join_next().await {
+        if let Ok((idx, Some(v))) = done {
+            hit.push((idx, v));
+        }
+    }
+    hit.sort_by_key(|(idx, _)| *idx);
+    hit.into_iter().map(|(_, v)| v).collect()
+}
+
+async fn search_unified(
+    limit: u8,
+    query: String,
+    customs: &std::sync::Arc<Vec<crate::config::CustomSource>>,
+) -> Result<Vec<Song>> {
+    use crate::config::SearchSource;
+    let mut srcs = vec![
+        SearchSource::YouTube,
+        SearchSource::SoundCloud,
+        SearchSource::Sonum,
+    ];
+    srcs.extend((0..customs.len()).map(|i| SearchSource::Custom(i as u8)));
+    let per = per_src(limit, srcs.len()).min(u8::MAX as usize) as u8;
+    let mut jobs = Vec::new();
+    for (idx, src) in srcs.iter().enumerate() {
+        let src = *src;
+        let q = query.clone();
+        let c = std::sync::Arc::clone(customs);
+        jobs.push((idx, async move { search_single(per, q, src, &c).await }));
+    }
+    let mut lists = run_jobs(jobs).await;
+    if lists.is_empty() {
+        anyhow::bail!("unified search: all sources failed");
+    }
+    for (songs, src) in lists.iter_mut().zip(srcs) {
+        let name = crate::config::source_persist_name(src, customs);
+        for s in songs.iter_mut() {
+            if s.origin.is_none() {
+                s.origin = Some(name.clone());
+            }
+        }
+    }
+    Ok(merge_songs(lists, limit.max(1) as usize))
+}
+
+async fn search_unified_albums(
+    limit: u8,
+    query: String,
+    customs: &std::sync::Arc<Vec<crate::config::CustomSource>>,
+) -> Result<Vec<crate::model::Album>> {
+    use crate::config::{CustomSourceKind, SearchSource};
+    let mut srcs = vec![
+        SearchSource::YouTube,
+        SearchSource::SoundCloud,
+        SearchSource::Sonum,
+    ];
+    for (i, c) in customs.iter().enumerate() {
+        if matches!(c.kind, CustomSourceKind::Ytdlp { .. }) {
+            srcs.push(SearchSource::Custom(i as u8));
+        }
+    }
+    let per = per_src(limit, srcs.len()).min(u8::MAX as usize) as u8;
+    let mut jobs = Vec::new();
+    for (idx, src) in srcs.iter().enumerate() {
+        let src = *src;
+        let q = query.clone();
+        let c = std::sync::Arc::clone(customs);
+        jobs.push((
+            idx,
+            async move { search_single_album(per, q, src, &c).await },
+        ));
+    }
+    let lists = run_jobs(jobs).await;
+    if lists.is_empty() {
+        anyhow::bail!("unified search: all sources failed");
+    }
+    Ok(interleave(lists, limit.max(1) as usize))
 }
 
 async fn search_video_albums(
@@ -1423,5 +1614,70 @@ mod tests {
         assert_eq!(ffmpeg_codec("opus"), Some("libopus"));
         assert_eq!(ffmpeg_codec("flac"), Some("flac"));
         assert_eq!(ffmpeg_codec("best"), None);
+    }
+    #[test]
+    fn per_src_floors_at_three() {
+        assert_eq!(per_src(20, 4), 5);
+        assert_eq!(per_src(8, 5), 3);
+        assert_eq!(per_src(1, 1), 3);
+    }
+    #[test]
+    fn norm_key_ignores_order_and_noise() {
+        let a = norm_key("Artist - Title (Official Video)", None);
+        let b = norm_key("title", Some("artist"));
+        assert_eq!(a, b);
+        let c = norm_key("Title [Remastered]", Some("Artist - Topic"));
+        assert_eq!(a, c);
+        assert_ne!(a, norm_key("Other Song", Some("artist")));
+    }
+    fn ts(title: &str, uploader: Option<&str>) -> Song {
+        Song {
+            id: title.to_owned(),
+            title: title.to_owned(),
+            webpage_url: "u".to_owned(),
+            uploader: uploader.map(str::to_owned),
+            duration: None,
+            origin: None,
+        }
+    }
+    #[test]
+    fn merge_songs_round_robins_and_dedups() {
+        let lists = vec![
+            vec![ts("Alpha", Some("X")), ts("Beta", None)],
+            vec![ts("alpha (Official Video)", Some("x")), ts("Gamma", None)],
+        ];
+        let merged = merge_songs(lists, 3);
+        let titles: Vec<_> = merged.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, vec!["Alpha", "Beta", "Gamma"]);
+        let merged = merge_songs(vec![vec![ts("A", None)], vec![ts("B", None)]], 1);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].title, "A");
+    }
+    async fn mock_songs(hit: bool, titles: Vec<String>) -> Result<Vec<Song>> {
+        if hit {
+            Ok(titles.into_iter().map(|t| ts(&t, None)).collect())
+        } else {
+            anyhow::bail!("mock down")
+        }
+    }
+    #[tokio::test]
+    async fn run_jobs_keeps_rest_when_one_fails() {
+        let jobs = vec![
+            (0, mock_songs(true, vec!["a".to_owned()])),
+            (1, mock_songs(false, vec![])),
+            (2, mock_songs(true, vec!["c".to_owned()])),
+        ];
+        let lists = run_jobs(jobs).await;
+        assert_eq!(lists.len(), 2);
+        assert_eq!(lists[0][0].title, "a");
+        assert_eq!(lists[1][0].title, "c");
+    }
+    #[tokio::test]
+    async fn run_jobs_empty_when_all_fail() {
+        let jobs = vec![
+            (0, mock_songs(false, vec![])),
+            (1, mock_songs(false, vec![])),
+        ];
+        assert!(run_jobs(jobs).await.is_empty());
     }
 }
