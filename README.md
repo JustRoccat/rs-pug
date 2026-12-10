@@ -65,3 +65,6 @@ This screenshot above is using minimal ui lua from all-rspug repo!
 
 ![demo](./screenshots/03-image.png)
 ![demo](./screenshots/04-image.png)
+
+Our AMAZING contributors
+[LargeModGames](https://github.com/LargeModGames)
