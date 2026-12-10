@@ -2,6 +2,8 @@
 
 [![dependency status](https://deps.rs/repo/github/JustRoccat/rs-pug/status.svg)](https://deps.rs/repo/github/JustRoccat/rs-pug)
 [![License: GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)
+[![GitHub release](https://img.shields.io/github/v/release/JustRoccat/rs-pug)](https://github.com/JustRoccat/rs-pug/releases)
+[![crates.io](https://img.shields.io/crates/v/rs-pug)](https://crates.io/crates/rs-pug)
 
 Terminal music player. YouTube, SoundCloud, local files, and your own [Sonum](https://github.com/JustRoccat/Sonum) server. No browser.
 
