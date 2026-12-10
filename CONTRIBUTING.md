@@ -23,11 +23,6 @@ Thanks for considering a contribution! This project is maintained in spare time,
 - **Themes and EQ presets** - contribute these to [all-rspug](https://github.com/JustRoccat/all-rspug/) rather than this repo.
 - Bug fixes, especially around playback, IPC, and the SQLite migration path.
 
-## Scope notes
-
-- **AUR packaging is unmaintained.** If you'd like to take it over, please open an issue rather than a PR.
-- **crates.io remains actively maintained** by the author.
-
 ## Before opening a PR
 
 - Run `cargo fmt` and `cargo clippy` and address any warnings your change introduces.
