@@ -19,13 +19,14 @@ cargo install rs-pug
 Needs `mpv`. Streaming and downloads also need `yt-dlp` and `ffmpeg`.
 
 ```bash
+#or install using AUR
+yay -S rs-pug-bin
 # or build it yourself
 git clone https://github.com/JustRoccat/rs-pug
 cd rs-pug
 cargo build --release
 ```
 
-AUR is unmaintained right now. If you want to take it over, open an issue. crates.io works fine.
 
 ## What it does
 
