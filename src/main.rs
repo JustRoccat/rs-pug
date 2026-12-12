@@ -16,6 +16,7 @@ mod config;
 mod core;
 mod cover;
 mod db;
+mod discord;
 mod eq;
 mod events;
 mod extras;
@@ -194,6 +195,8 @@ async fn main() -> Result<()> {
     let (plugin_tx, mut plugin_rx) = mpsc::unbounded_channel();
     let (mpris_server, mut mpris_action_rx) =
         mpris::MprisServer::start(config.general.mpris_enabled).await;
+    let discord =
+        discord::DiscordClient::start(config.discord.enabled, config.discord.client_id.clone());
     let core = Core::new(config.clone(), Arc::clone(&plugin_manager)).await?;
     tokio::spawn(core.run(cmd_rx, evt_tx.clone(), cmd_tx.clone()));
     let ipc_cmd_tx = cmd_tx.clone();
@@ -373,6 +376,7 @@ async fn main() -> Result<()> {
                 config = reloaded;
                 let prev_lyrics = app.opt_lyrics_source;
                 app.apply_config(&config);
+                discord.set_config(app.opt_discord_enabled, app.opt_discord_client_id.clone());
                 app.opt_theme = prev_opt_theme;
                 if app.opt_lyrics_source != prev_lyrics {
                     app.lyrics.key.clear();
@@ -784,6 +788,20 @@ async fn main() -> Result<()> {
             let mpris_track = app.current_song.as_ref().map(mpris::track_from_song);
             mpris_server.sync(mpris_status, mpris_track, app.playback_pos, app.volume);
             mpris_server.sync_loop_status(app.repeat_mode);
+            {
+                let track = app.current_song.as_ref().map(|song| discord::Track {
+                    id: song.id.clone(),
+                    title: song.title.clone(),
+                    artist: song.uploader.clone().unwrap_or_default(),
+                    url: song.webpage_url.clone(),
+                    position: app.playback_pos,
+                    duration: app.playback_duration,
+                });
+                discord.sync(discord::Presence {
+                    track,
+                    paused: app.player_state == model::PlayerState::Paused,
+                });
+            }
         }
         if event::poll(tick_rate)? {
             match event::read()? {

@@ -121,6 +121,8 @@ pub struct Config {
     pub lua: LuaConfig,
     #[serde(default)]
     pub lyrics: LyricsConfig,
+    #[serde(default)]
+    pub discord: DiscordConfig,
 }
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -257,6 +259,25 @@ impl<'de> serde::Deserialize<'de> for LyricsSource {
 pub struct LyricsConfig {
     #[serde(default)]
     pub source: LyricsSource,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DiscordConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_discord_client_id")]
+    pub client_id: String,
+}
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            client_id: default_discord_client_id(),
+        }
+    }
+}
+// same application as the lua presence plugin, keeps existing artwork working
+fn default_discord_client_id() -> String {
+    "1500615661947195433".to_owned()
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct KeybindsConfig {

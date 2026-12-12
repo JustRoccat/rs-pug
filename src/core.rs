@@ -1408,7 +1408,7 @@ fn absolute_youtube_url(url: &str) -> String {
     }
 }
 
-fn percent_encode_query(query: &str) -> String {
+pub(crate) fn percent_encode_query(query: &str) -> String {
     let mut out = String::new();
     for byte in query.bytes() {
         match byte {

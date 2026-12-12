@@ -447,6 +447,20 @@ command = ["sh", "-c", "yt-dlp ... \"$0\" ... \"$1\" | jq ...", "{limit}", "{que
 - Names match loosely. Surrounding space is ignored, and so is case. Empty names, duplicates, clashes with built-ins, empty prefixes or commands, unknown types, and anything past 255 entries are skipped with a warning. A saved source that no longer exists falls back to YouTube, also with a warning.
 - The Options cycle walks YouTube, SoundCloud, Sonum, then your customs. Custom names work with the startup flag too, and an unknown one gets you the full list of what's available. To check the whole setup without starting the app, there's the validate flag. And like everything else in the main config, custom sources hot-reload.
 
+### Discord Rich Presence
+
+Built in, no plugin needed. While music plays, Discord shows it as Listening to rs-pug, with the track, artist, elapsed time, cover art and a Listen button linking the track page. Clicking the song title or the cover opens the rs-pug GitHub. Paused tracks show as paused, nothing playing shows Idling... The big artwork is the track's own cover, resolved in order: YouTube thumbnails from the video ID, Sonum covers straight from your server when it's public and tokenless, exact page artwork through `yt-dlp --print thumbnail` for anything else it understands (SoundCloud, custom sources), and finally a metadata lookup by artist and title when nothing else can work — which is also how LAN or token-protected Sonum and local files get their covers. Local files show no cover only when the lookup finds nothing, since Discord accepts public URLs exclusively.
+
+Sonum on a LAN address or behind an `api_token` will never show its cover in Discord: the image is fetched by Discord's own servers, which can't route to your local network and don't know your token. rs-pug itself sees those covers fine (it has both), but it can't hand the bytes to Discord — the IPC protocol only takes a URL. Nothing per-user is hardcoded for this; the same build just works wherever the server is public and tokenless.
+
+```toml
+[discord]
+enabled = true
+client_id = "1500615661947195433"   # default: the rs-pug app
+```
+
+Edits hot-reload like the rest of the config. Point `client_id` at your own Discord application to use custom artwork.
+
 > [!WARNING]
 > Command sources run programs with your privileges. Only point them at scripts you trust.
 

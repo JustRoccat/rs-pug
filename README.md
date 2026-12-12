@@ -37,7 +37,7 @@ Library and playlists live in SQLite, with search that actually finds things. Qu
 
 Sound-wise: 10-band EQ with presets, loudnorm, replaygain, gapless. There is an FFT visualizer and a minimal mode if you want it quiet.
 
-Keys are fully remappable, `:` opens a command palette, and a running instance can be poked over IPC (status bars etc). Lua plugins can add pretty much anything: keybinds, panels, whole sources. Stuff like Discord presence and Last.fm lives in [all-rspug](https://github.com/JustRoccat/all-rspug/).
+Keys are fully remappable, `:` opens a command palette, and a running instance can be poked over IPC (status bars etc). Discord Rich Presence is built in (`[discord]` in the config). Lua plugins can add pretty much anything: keybinds, panels, whole sources. Stuff like Last.fm lives in [all-rspug](https://github.com/JustRoccat/all-rspug/).
 
 Full key list, EQ, themes, Sonum setup: [`docs-usage.md`](./docs-usage.md). Plugin API: [`docs.md`](./docs.md).
 

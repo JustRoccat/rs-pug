@@ -487,6 +487,8 @@ pub struct App {
     pub opt_gapless: bool,
     pub opt_fade_secs: u8,
     pub opt_lyrics_source: crate::config::LyricsSource,
+    pub opt_discord_enabled: bool,
+    pub opt_discord_client_id: String,
     pub opt_editing: bool,
     pub opt_edit_buffer: String,
     pub key_next: String,
@@ -517,6 +519,7 @@ pub struct App {
 }
 impl App {
     pub fn new(storage: crate::storage::Storage) -> Self {
+        let discord = crate::config::DiscordConfig::default();
         Self {
             fft_state: None,
             show_fft: false,
@@ -570,6 +573,8 @@ impl App {
             opt_gapless: true,
             opt_fade_secs: 0,
             opt_lyrics_source: crate::config::LyricsSource::Lrc,
+            opt_discord_enabled: discord.enabled,
+            opt_discord_client_id: discord.client_id,
             opt_editing: false,
             opt_edit_buffer: String::new(),
             key_next: "n".to_string(),
@@ -718,6 +723,8 @@ impl App {
         self.opt_gapless = cfg.general.gapless;
         self.opt_fade_secs = cfg.general.fade_secs.min(10);
         self.opt_lyrics_source = cfg.lyrics.source;
+        self.opt_discord_enabled = cfg.discord.enabled;
+        self.opt_discord_client_id = cfg.discord.client_id.clone();
         self.theme = cfg.general.theme.clone();
         self.plugin_ui.allow_lua_ui_changes = cfg.lua.allow_lua_ui_changes;
         self.apply_keybinds(&cfg.keybinds);
@@ -813,6 +820,10 @@ impl App {
             },
             lyrics: crate::config::LyricsConfig {
                 source: self.opt_lyrics_source,
+            },
+            discord: crate::config::DiscordConfig {
+                enabled: self.opt_discord_enabled,
+                client_id: self.opt_discord_client_id.clone(),
             },
         }
     }
