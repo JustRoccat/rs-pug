@@ -8,6 +8,8 @@ on:
     secrets:
       CARGO_REGISTRY_TOKEN:
         required: true
+      AUR_SSH_PRIVATE_KEY:
+        required: true
 permissions:
   contents: write
   id-token: write
@@ -175,3 +177,38 @@ jobs:
           done
           echo "crate version $PKG_VERSION missing on crates.io" >&2
           exit 1
+  aur:
+    needs: release
+    if: ${{ !contains(inputs.tag, '-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: publish rs-pug-bin
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          ASSET="rs-pug-$TAG-x86_64-unknown-linux-gnu.tar.gz"
+          SHA="$(curl -fsSL "https://github.com/$REPO/releases/download/$TAG/$ASSET.sha256" | cut -d ' ' -f 1)"
+          [[ "$SHA" =~ ^[0-9a-f]{64}$ ]]
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND='ssh -i ~/.ssh/aur -o IdentitiesOnly=yes'
+          git clone ssh://aur@aur.archlinux.org/rs-pug-bin.git aur
+          cd aur
+          sed -i -e "s/^pkgver=.*/pkgver=$VERSION/" -e 's/^pkgrel=.*/pkgrel=1/' \
+            -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('$SHA')/" PKGBUILD
+          docker run --rm -v "$PWD:/pkg" -w /pkg archlinux:latest \
+            bash -c "useradd -m -u $(id -u) builder && su builder -c 'makepkg --printsrcinfo > .SRCINFO'"
+          if git diff --quiet; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "Update to $VERSION"
+          git push
