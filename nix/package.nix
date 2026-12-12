@@ -9,12 +9,18 @@
         downloader ? yt-dlp,
         yt-dlp,
         ffmpeg-headless,
+        sqlite,
 }:
 let
         cargo = lib.importTOML ../Cargo.toml;
         choosenDownloader = lib.optional (downloader != null) downloader;
         choosenDecoder = lib.optional (decoder != null) decoder;
-        runtimeDependencies = [ mpv ] ++ choosenDownloader ++ choosenDecoder;
+        runtimeDependencies = [
+                mpv
+                sqlite
+        ]
+        ++ choosenDownloader
+        ++ choosenDecoder;
 in
 rustPlatform.buildRustPackage {
         pname = cargo.package.name;
