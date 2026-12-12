@@ -7,6 +7,7 @@
         decoder ? ffmpeg-headless,
         # User could override this with yt-dlp-light for lighter binary, this default to yt-dlp
         downloader ? yt-dlp,
+        pkg-config,
         yt-dlp,
         ffmpeg-headless,
         sqlite,
@@ -34,13 +35,14 @@ rustPlatform.buildRustPackage {
 
         nativeBuildInputs = [
                 makeBinaryWrapper
+                pkg-config
         ];
 
         buildInputs = runtimeDependencies;
 
         postInstall = ''
-                wrapProgram $out/bin/rs-pug \
-                --suffix PATH :  ${lib.makeBinPath runtimeDependencies}
+                wrapProgram $out/bin/${cargo.package.name} \
+                --prefix PATH :  ${lib.makeBinPath runtimeDependencies}
         '';
 
         meta = {
