@@ -28,6 +28,10 @@ pub enum Action {
     CycleReplaygain,
     ToggleGapless,
     CycleLyricsSource,
+    ToggleUiEffects,
+    ToggleMinimalVisualizer,
+    ToggleVisualizerSource,
+    CycleVisualizerStyle,
     GoToTab(Tab),
     Quit,
 }
@@ -154,6 +158,26 @@ pub fn all_commands() -> Vec<PaletteCommand> {
             name: "image background",
             hint: "toggle minimal cover tint",
             action: Action::ToggleImageBackground,
+        },
+        PaletteCommand {
+            name: "ui effects",
+            hint: "toggle tachyonfx animations",
+            action: Action::ToggleUiEffects,
+        },
+        PaletteCommand {
+            name: "minimal visualizer",
+            hint: "toggle spectrum in minimal view",
+            action: Action::ToggleMinimalVisualizer,
+        },
+        PaletteCommand {
+            name: "visualizer source",
+            hint: "toggle fft / simulated",
+            action: Action::ToggleVisualizerSource,
+        },
+        PaletteCommand {
+            name: "visualizer style",
+            hint: "cycle bars / wave",
+            action: Action::CycleVisualizerStyle,
         },
         PaletteCommand {
             name: "icons",
@@ -327,6 +351,40 @@ pub fn dispatch(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>, action: 
         }
         Action::ToggleMinimal => {
             app.toggle_minimal();
+        }
+        Action::ToggleUiEffects => {
+            app.opt_ui_effects = !app.opt_ui_effects;
+            crate::config::save_config(&app.build_config());
+            app.set_flash(
+                format!(
+                    "UI effects: {}",
+                    if app.opt_ui_effects { "ON" } else { "OFF" }
+                ),
+                2,
+            );
+        }
+        Action::ToggleMinimalVisualizer => {
+            app.opt_minimal_visualizer = !app.opt_minimal_visualizer;
+            crate::config::save_config(&app.build_config());
+            app.set_flash(
+                format!(
+                    "Minimal visualizer: {}",
+                    if app.opt_minimal_visualizer {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                ),
+                2,
+            );
+        }
+        Action::ToggleVisualizerSource => {
+            app.toggle_visualizer_source();
+            crate::config::save_config(&app.build_config());
+        }
+        Action::CycleVisualizerStyle => {
+            app.cycle_visualizer_style(1);
+            crate::config::save_config(&app.build_config());
         }
         Action::ToggleImageBackground => {
             app.opt_image_background = !app.opt_image_background;

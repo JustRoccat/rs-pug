@@ -186,6 +186,38 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
                     app.opt_lyrics_source.label()
                 ),
             ),
+            (
+                "⊞",
+                format!(
+                    "UI effects  {}  (h/l toggle tachyonfx)",
+                    if app.opt_ui_effects { "ON" } else { "OFF" }
+                ),
+            ),
+            (
+                "⊞",
+                format!(
+                    "Minimal visualizer  {}  (h/l toggle)",
+                    if app.opt_minimal_visualizer {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                ),
+            ),
+            (
+                "⊞",
+                format!(
+                    "Visualizer source  {}  (h/l toggle fft/simulated)",
+                    crate::visualizer::source_label(app.show_fft)
+                ),
+            ),
+            (
+                "⊞",
+                format!(
+                    "Visualizer style  {}  (h/l cycle bars/wave)",
+                    app.visualizer_style
+                ),
+            ),
         ];
         rows.into_iter()
             .enumerate()

@@ -157,6 +157,12 @@ pub struct GeneralConfig {
     #[serde(default)]
     pub fft_visualizer_default: bool,
     #[serde(default = "default_true")]
+    pub ui_effects: bool,
+    #[serde(default = "default_true")]
+    pub minimal_visualizer: bool,
+    #[serde(default = "default_visualizer_style")]
+    pub visualizer_style: String,
+    #[serde(default = "default_true")]
     pub smart_playlists_enabled: bool,
     #[serde(default = "default_true")]
     pub image_background: bool,
@@ -183,6 +189,9 @@ impl Default for GeneralConfig {
             download_format: default_download_format(),
             download_dir: None,
             fft_visualizer_default: false,
+            ui_effects: true,
+            minimal_visualizer: true,
+            visualizer_style: default_visualizer_style(),
             smart_playlists_enabled: true,
             image_background: true,
             icons: true,
@@ -901,6 +910,26 @@ pub fn cycle_download_format(current: &str, delta: isize) -> String {
         .position(|f| *f == current.trim().to_lowercase().as_str())
         .unwrap_or(0) as isize;
     DOWNLOAD_FORMATS[(pos + delta).rem_euclid(DOWNLOAD_FORMATS.len() as isize) as usize].to_owned()
+}
+pub const VISUALIZER_STYLES: [&str; 2] = ["bars", "wave"];
+fn default_visualizer_style() -> String {
+    "bars".to_owned()
+}
+pub fn normalize_visualizer_style(raw: &str) -> String {
+    let cleaned = raw.trim().to_lowercase();
+    if VISUALIZER_STYLES.contains(&cleaned.as_str()) {
+        cleaned
+    } else {
+        "bars".to_owned()
+    }
+}
+pub fn cycle_visualizer_style(current: &str, delta: isize) -> String {
+    let pos = VISUALIZER_STYLES
+        .iter()
+        .position(|s| *s == current.trim().to_lowercase().as_str())
+        .unwrap_or(0) as isize;
+    VISUALIZER_STYLES[(pos + delta).rem_euclid(VISUALIZER_STYLES.len() as isize) as usize]
+        .to_owned()
 }
 pub fn theme_to_str(theme: &Theme) -> String {
     match theme {

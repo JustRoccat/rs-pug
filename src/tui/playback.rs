@@ -67,11 +67,11 @@ pub(super) fn draw_now_playing(
     let spec_w = inner_w.saturating_sub(3);
     let spectrum_rows = area.height.saturating_sub(4).max(1) as usize;
     let mut rows = vec![line1, line2];
-    rows.extend((0..spectrum_rows).map(|_| {
+    for line in crate::visualizer::render_rows(app, pal, spec_w, spectrum_rows) {
         let mut spec = vec![Span::styled("  ".to_string(), Style::default())];
-        spec.extend(spectrum_spans(app, pal, spec_w));
-        Line::from(spec)
-    }));
+        spec.extend(line.spans);
+        rows.push(Line::from(spec));
+    }
     let border_color = if playing { anim } else { pal.get_color("dim") };
     let widget = Paragraph::new(rows).block(
         Block::default()

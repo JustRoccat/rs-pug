@@ -437,6 +437,10 @@ pub struct LyricsState {
 pub struct App {
     pub fft_state: Option<std::sync::Arc<std::sync::Mutex<crate::fft::FftState>>>,
     pub show_fft: bool,
+    pub visualizer_style: String,
+    pub opt_ui_effects: bool,
+    pub opt_minimal_visualizer: bool,
+    pub fx: crate::fx::Fx,
     pub minimal: bool,
     pub cover_key: String,
     pub cover_bytes: Option<Vec<u8>>,
@@ -523,6 +527,10 @@ impl App {
         Self {
             fft_state: None,
             show_fft: false,
+            visualizer_style: "bars".to_owned(),
+            opt_ui_effects: true,
+            opt_minimal_visualizer: true,
+            fx: crate::fx::Fx::default(),
             minimal: false,
             cover_key: String::new(),
             cover_bytes: None,
@@ -629,6 +637,24 @@ impl App {
             self.set_flash("minimal off", 2);
         }
     }
+    pub fn toggle_visualizer_source(&mut self) {
+        self.show_fft = !self.show_fft;
+        if self.show_fft && self.fft_state.is_none() {
+            self.fft_state = Some(crate::fft::start_fft_monitor());
+        }
+        self.set_flash(
+            format!(
+                "Visualizer source: {}",
+                crate::visualizer::source_label(self.show_fft)
+            ),
+            2,
+        );
+    }
+    pub fn cycle_visualizer_style(&mut self, delta: isize) {
+        self.visualizer_style =
+            crate::config::cycle_visualizer_style(&self.visualizer_style, delta);
+        self.set_flash(format!("Visualizer: {}", self.visualizer_style), 2);
+    }
     pub fn push_plugin_warning(&mut self, warning: String) {
         if self.plugin_ui.warnings.back() == Some(&warning) {
             return;
@@ -722,6 +748,10 @@ impl App {
             crate::config::normalize_replaygain(&cfg.general.replaygain_mode);
         self.opt_gapless = cfg.general.gapless;
         self.opt_fade_secs = cfg.general.fade_secs.min(10);
+        self.opt_ui_effects = cfg.general.ui_effects;
+        self.opt_minimal_visualizer = cfg.general.minimal_visualizer;
+        self.visualizer_style =
+            crate::config::normalize_visualizer_style(&cfg.general.visualizer_style);
         self.opt_lyrics_source = cfg.lyrics.source;
         self.opt_discord_enabled = cfg.discord.enabled;
         self.opt_discord_client_id = cfg.discord.client_id.clone();
@@ -794,6 +824,9 @@ impl App {
                 replaygain_mode: crate::config::normalize_replaygain(&self.opt_replaygain_mode),
                 gapless: self.opt_gapless,
                 fade_secs: self.opt_fade_secs.min(10),
+                ui_effects: self.opt_ui_effects,
+                minimal_visualizer: self.opt_minimal_visualizer,
+                visualizer_style: crate::config::normalize_visualizer_style(&self.visualizer_style),
                 fft_visualizer_default: self.show_fft,
             },
             search: SearchConfig {

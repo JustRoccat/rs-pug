@@ -105,9 +105,9 @@ Your own presets live as JSON files in the presets folder:
 ~/.config/rs-pug/eqpresets/
 ```
 
-## FFT visualizer
+## Visualizer
 
-The Now Playing bar always carries an animated spectrum. What you see by default is a made-up wave that just looks alive. Ctrl+V (or your remapped toggle) swaps in a real spectrum computed from the actual system audio. The app tries three ways to listen in, in this order:
+The Now Playing bar always carries an animated spectrum, and Minimal mode carries a bare strip of the same. Ctrl+V swaps between a real FFT spectrum computed from system audio and a simulated wave. The app tries three ways to listen in, in this order:
 
 ```
 1. parec: PulseAudio, or PipeWire through its PulseAudio layer (per-stream capture)
@@ -115,12 +115,31 @@ The Now Playing bar always carries an animated spectrum. What you see by default
 3. pw-record with monitor flags: native PipeWire fallback
 ```
 
-If none of those exist, you silently get the made-up wave back. To start with the real one every time:
+If none of those exist, you silently get the simulated wave back. Two styles are available in both modes: bars (raw spectrum) and wave (smoothed). Change them from Options or the palette:
+
+```
+Options tab: Visualizer source row (fft / simulated), Visualizer style row
+Command palette: visualizer source, visualizer style
+```
+
+To start with the real one every time:
 
 ```toml
 [general]
 fft_visualizer_default = true
+visualizer_style = "bars"
 ```
+
+## UI effects
+
+Each event gets its own tachyonfx recipe: track change is fg fade plus coalesce, fresh notifications assemble from scattered blanks, tab switch blinks the bar labels, play/pause shimmers the title, new results and queue edits fade in, minimal mode switch and startup fade text in from black. Overlays pop instantly. To turn them off:
+
+```toml
+[general]
+ui_effects = false
+```
+
+Options tab and palette carry the same toggle as UI effects.
 
 ## Minimal mode
 
@@ -141,6 +160,16 @@ Config file → [general] image_background = true
 ```
 
 It defaults to on.
+
+### Minimal visualizer
+
+The spectrum strip in Minimal can be hidden so only cover, title and progress remain. The cover then takes the freed rows:
+
+```
+Options tab: Minimal visualizer row (h/l or Enter)
+Command palette: minimal visualizer
+Config file: [general] minimal_visualizer = false
+```
 
 ## Lyrics
 

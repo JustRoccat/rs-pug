@@ -352,15 +352,7 @@ pub fn handle_native_key_event(
         return true;
     } else if seq == app.key_fft_toggle {
         clear_sequence(app);
-        app.show_fft = !app.show_fft;
-        if app.show_fft {
-            if app.fft_state.is_none() {
-                app.fft_state = Some(crate::fft::start_fft_monitor());
-            }
-            app.set_flash("FFT visualizer: ON", 3);
-        } else {
-            app.set_flash("FFT visualizer: OFF", 2);
-        }
+        app.toggle_visualizer_source();
         return true;
     }
     let is_prefix = |s: &str, p: &str| s.starts_with(p) && s.len() > p.len();
@@ -793,6 +785,36 @@ pub fn handle_native_key_event(
                     save_config(&app.build_config());
                 } else if app.options_index == ui_helpers::LYRICS_SOURCE_OPTIONS_INDEX {
                     cycle_lyrics_source(app);
+                } else if app.options_index == ui_helpers::UI_EFFECTS_OPTIONS_INDEX {
+                    app.opt_ui_effects = !app.opt_ui_effects;
+                    save_config(&app.build_config());
+                    app.set_flash(
+                        format!(
+                            "UI effects: {}",
+                            if app.opt_ui_effects { "ON" } else { "OFF" }
+                        ),
+                        2,
+                    );
+                } else if app.options_index == ui_helpers::MINIMAL_VISUALIZER_OPTIONS_INDEX {
+                    app.opt_minimal_visualizer = !app.opt_minimal_visualizer;
+                    save_config(&app.build_config());
+                    app.set_flash(
+                        format!(
+                            "Minimal visualizer: {}",
+                            if app.opt_minimal_visualizer {
+                                "ON"
+                            } else {
+                                "OFF"
+                            }
+                        ),
+                        2,
+                    );
+                } else if app.options_index == ui_helpers::VISUALIZER_SOURCE_OPTIONS_INDEX {
+                    app.toggle_visualizer_source();
+                    save_config(&app.build_config());
+                } else if app.options_index == ui_helpers::VISUALIZER_STYLE_OPTIONS_INDEX {
+                    app.cycle_visualizer_style(1);
+                    save_config(&app.build_config());
                 }
                 return true;
             }
@@ -1028,6 +1050,22 @@ pub fn handle_native_key_event(
                 save_config(&app.build_config());
             }
             ui_helpers::LYRICS_SOURCE_OPTIONS_INDEX => cycle_lyrics_source(app),
+            ui_helpers::UI_EFFECTS_OPTIONS_INDEX => {
+                app.opt_ui_effects = !app.opt_ui_effects;
+                save_config(&app.build_config());
+            }
+            ui_helpers::MINIMAL_VISUALIZER_OPTIONS_INDEX => {
+                app.opt_minimal_visualizer = !app.opt_minimal_visualizer;
+                save_config(&app.build_config());
+            }
+            ui_helpers::VISUALIZER_SOURCE_OPTIONS_INDEX => {
+                app.toggle_visualizer_source();
+                save_config(&app.build_config());
+            }
+            ui_helpers::VISUALIZER_STYLE_OPTIONS_INDEX => {
+                app.cycle_visualizer_style(-1);
+                save_config(&app.build_config());
+            }
             _ => {}
         },
         KeyCode::Char('l') | KeyCode::Right if is_core_options(app) => match app.options_index {
@@ -1080,6 +1118,22 @@ pub fn handle_native_key_event(
                 save_config(&app.build_config());
             }
             ui_helpers::LYRICS_SOURCE_OPTIONS_INDEX => cycle_lyrics_source(app),
+            ui_helpers::UI_EFFECTS_OPTIONS_INDEX => {
+                app.opt_ui_effects = !app.opt_ui_effects;
+                save_config(&app.build_config());
+            }
+            ui_helpers::MINIMAL_VISUALIZER_OPTIONS_INDEX => {
+                app.opt_minimal_visualizer = !app.opt_minimal_visualizer;
+                save_config(&app.build_config());
+            }
+            ui_helpers::VISUALIZER_SOURCE_OPTIONS_INDEX => {
+                app.toggle_visualizer_source();
+                save_config(&app.build_config());
+            }
+            ui_helpers::VISUALIZER_STYLE_OPTIONS_INDEX => {
+                app.cycle_visualizer_style(1);
+                save_config(&app.build_config());
+            }
             _ => {}
         },
         KeyCode::Char('p') if is_core_options(app) => {

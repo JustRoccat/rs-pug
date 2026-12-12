@@ -9,11 +9,12 @@ pub(crate) struct MinimalAreas {
 }
 
 // Layout rows
-pub(crate) fn minimal_layout(area: Rect) -> MinimalAreas {
+pub(crate) fn minimal_layout(area: Rect, show_spectrum: bool) -> MinimalAreas {
+    let spectrum_h = if show_spectrum { 5 } else { 0 };
     let rows = Layout::vertical([
         Constraint::Length(4),
         Constraint::Min(8),
-        Constraint::Length(5),
+        Constraint::Length(spectrum_h),
         Constraint::Length(1),
     ])
     .split(area);
@@ -40,10 +41,12 @@ pub(super) fn draw_minimal(frame: &mut Frame, app: &App, pal: &Palette, anim: Co
         }
     }
 
-    let layout = minimal_layout(area);
+    let layout = minimal_layout(area, app.opt_minimal_visualizer);
     draw_minimal_title(frame, app, pal, anim, layout.title);
     draw_minimal_cover(frame, app, pal, anim, layout.cover);
-    draw_minimal_spectrum(frame, app, pal, layout.spectrum);
+    if app.opt_minimal_visualizer {
+        draw_minimal_spectrum(frame, app, pal, layout.spectrum);
+    }
     draw_minimal_progress(frame, app, pal, anim, layout.progress);
 }
 
@@ -224,67 +227,8 @@ fn draw_minimal_spectrum(frame: &mut Frame, app: &App, pal: &Palette, area: Rect
     if w == 0 || h == 0 {
         return;
     }
-    let levels = minimal_levels(app, w);
-    let colors = pal.spectrum_colors();
-    let nc = colors.len().max(1);
-    let tick = app.anim_tick as usize;
-    let mut rows: Vec<Line> = Vec::with_capacity(h);
-    for row in 0..h {
-        let threshold = (h - row) as f64 / h as f64;
-        let mut spans: Vec<Span<'static>> = Vec::with_capacity(w);
-        for (col, lvl) in levels.iter().enumerate() {
-            let idx = (col * nc / w.max(1) + tick / 15) % nc;
-            if *lvl >= threshold {
-                spans.push(Span::styled("█", Style::default().fg(colors[idx])));
-            } else if row == h - 1 {
-                spans.push(Span::styled("▁", Style::default().fg(pal.get_color("dim"))));
-            } else {
-                spans.push(Span::raw(" "));
-            }
-        }
-        rows.push(Line::from(spans));
-    }
+    let rows = crate::visualizer::render_rows(app, pal, w, h);
     frame.render_widget(Paragraph::new(rows), area);
-}
-
-// Spectrum levels
-fn minimal_levels(app: &App, width: usize) -> Vec<f64> {
-    if width == 0 {
-        return vec![];
-    }
-    if app.show_fft {
-        if let Some(state) = app.fft_state.as_ref() {
-            if let Ok(s) = state.lock() {
-                if s.running && !s.bands.is_empty() {
-                    let bands = s.bands.clone();
-                    return (0..width)
-                        .map(|col| {
-                            let idx =
-                                (col * bands.len() / width).min(bands.len().saturating_sub(1));
-                            bands[idx].clamp(0.0, 1.0)
-                        })
-                        .collect();
-                }
-            }
-        }
-    }
-    let playing = app.player_state == PlayerState::Playing;
-    let vol = (app.volume as f64 / 100.0).clamp(0.2, 1.0);
-    let tick = app.anim_tick as f64;
-    (0..width)
-        .map(|col| {
-            let c = col as f64;
-            let w1 = (c * 0.10 + tick * 0.03).sin() * 0.35;
-            let w2 = (c * 0.35 + tick * 0.09).sin() * 0.25;
-            let w3 = (c * 1.10 + tick * 0.22).sin() * 0.15;
-            let combined = (w1 + w2 + w3 + 1.0) / 2.0;
-            if playing {
-                (combined * vol).clamp(0.02, 1.0)
-            } else {
-                (combined * 0.25).clamp(0.02, 0.4)
-            }
-        })
-        .collect()
 }
 
 fn draw_minimal_progress(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, area: Rect) {
@@ -349,7 +293,7 @@ mod tests {
     #[test]
     fn minimal_layout_stacks_cover_above_small_spectrum() {
         let area = Rect::new(0, 0, 100, 40);
-        let l = minimal_layout(area);
+        let l = minimal_layout(area, true);
         assert!(l.cover.y > l.title.y, "cover below title");
         assert!(l.spectrum.y > l.cover.y, "spectrum below cover");
         assert!(l.progress.y > l.spectrum.y, "progress at bottom");
@@ -361,6 +305,8 @@ mod tests {
             l.cover.height,
             l.spectrum.height
         );
+        let hidden = minimal_layout(area, false);
+        assert_eq!(hidden.spectrum.height, 0);
     }
 
     #[test]
@@ -368,7 +314,7 @@ mod tests {
         let mut app = test_app();
         app.player_state = PlayerState::Playing;
         app.anim_tick = 42;
-        let levels = minimal_levels(&app, 24);
+        let levels = crate::visualizer::levels(&app, 24);
         assert_eq!(levels.len(), 24);
         assert!(levels.iter().all(|v| (0.0..=1.0).contains(v)));
     }
@@ -529,14 +475,15 @@ mod tests {
             })
             .unwrap();
         let buf = terminal.backend().buffer();
+        let cover = minimal_layout(Rect::new(0, 0, 100, 40), true).cover;
         let is_art = |x: u16, y: u16| {
             buf.cell((x, y))
                 .map(|c| c.symbol() == "▀" || c.symbol() == "▄")
                 .unwrap_or(false)
         };
         let (mut x0, mut y0, mut x1, mut y1) = (u16::MAX, u16::MAX, 0, 0);
-        for y in 0..40 {
-            for x in 0..100 {
+        for y in cover.y..cover.y + cover.height {
+            for x in cover.x..cover.x + cover.width {
                 if is_art(x, y) {
                     x0 = x0.min(x);
                     y0 = y0.min(y);

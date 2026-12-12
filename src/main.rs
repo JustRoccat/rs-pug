@@ -21,6 +21,7 @@ mod eq;
 mod events;
 mod extras;
 mod fft;
+mod fx;
 mod icons;
 mod input;
 mod lyrics;
@@ -37,6 +38,7 @@ mod terminal;
 mod tui;
 mod ui_helpers;
 mod utils;
+mod visualizer;
 use config::load_config_with_diagnostics;
 use core::{Core, CoreCmd, CoreEvent};
 use input::KeyPluginAction;
@@ -750,7 +752,7 @@ async fn main() -> Result<()> {
                 app.lyrics.loading = false;
             }
         }
-        terminal.draw(|frame| tui::draw(frame, &app))?;
+        terminal.draw(|frame| tui::draw(frame, &mut app))?;
         while let Ok(event) = evt_rx.try_recv() {
             let resume_seek = match &event {
                 CoreEvent::Started(song) => app

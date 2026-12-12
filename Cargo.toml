@@ -1,6 +1,6 @@
 [package]
 name = "rs-pug"
-version = "1.4.2"
+version = "1.5.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Blazing fast tui music player"
@@ -12,6 +12,7 @@ anyhow = "1"
 crossterm = "0.29"
 lofty = "0.25"
 ratatui = "0.30"
+tachyonfx = { version = "0.25", default-features = false, features = ["std", "std-duration"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "net", "io-util"] }

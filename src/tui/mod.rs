@@ -32,7 +32,7 @@ fn palette(theme: &Theme) -> Palette {
 
 // Cover area
 pub fn minimal_cover_area(term_w: u16, term_h: u16) -> Rect {
-    minimal::minimal_layout(Rect::new(0, 0, term_w, term_h)).cover
+    crate::tui::minimal::minimal_layout(Rect::new(0, 0, term_w, term_h), true).cover
 }
 fn search_source_label(
     source: &crate::config::SearchSource,
@@ -40,65 +40,53 @@ fn search_source_label(
 ) -> String {
     crate::config::source_label(*source, customs)
 }
-const VOLT_BLOCKS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-fn spectrum_spans(app: &App, pal: &Palette, width: usize) -> Vec<Span<'static>> {
-    if width == 0 {
-        return vec![];
-    }
-    let playing = app.player_state == PlayerState::Playing;
-    let vol_factor = (app.volume as f32 / 100.0).clamp(0.2, 1.0);
-    let tick = app.anim_tick as f64;
-    let colors = pal.spectrum_colors();
-    let fft_data = if app.show_fft {
-        app.fft_state.as_ref().and_then(|s| {
-            if let Ok(state) = s.lock() {
-                if state.running {
-                    Some(state.bands.clone())
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        })
-    } else {
-        None
-    };
-    (0..width)
-        .map(|col| {
-            let level = if let Some(ref bands) = fft_data {
-                let band_idx = (col * bands.len() / width).min(bands.len().saturating_sub(1));
-                let val = bands[band_idx] * 7.0;
-                val.clamp(0.0, 7.0) as usize
-            } else {
-                let c = col as f64;
-                let wave1 = (c * 0.1 + tick * 0.02).sin() * 0.3;
-                let wave2 = (c * 0.4 + tick * 0.08).sin() * 0.2;
-                let wave3 = (c * 1.2 + tick * 0.2).sin() * 0.1;
-                let combined = (wave1 + wave2 + wave3 + 1.0) / 2.0;
-                if playing {
-                    (combined * 6.0 * vol_factor as f64).clamp(1.0, 7.0) as usize
-                } else {
-                    (combined * 2.0 * 0.3).clamp(0.0, 3.0) as usize
-                }
-            };
-            let nc = colors.len();
-            let idx = (col * nc / width + tick as usize / 15) % nc;
-            Span::styled(
-                VOLT_BLOCKS[level.clamp(0, 7)],
-                Style::default().fg(colors[idx]),
-            )
-        })
-        .collect()
-}
-pub fn draw(frame: &mut Frame, app: &App) {
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let pal = palette(&app.theme);
     let anim = pal.get_color("primary");
     let anim2 = pal.get_color("accent2");
     let size = frame.area();
+    let track_id = app
+        .current_song
+        .as_ref()
+        .map(|s| s.id.clone())
+        .unwrap_or_default();
+    let tab_id = app
+        .plugin_ui
+        .active_custom_tab
+        .clone()
+        .or(app.plugin_ui.active_tab.clone())
+        .unwrap_or_else(|| format!("{:?}", app.active_tab));
+    let fx_enabled = app.opt_ui_effects;
+    let content_sig = (app.search.results.len(), app.queue.len());
+    let play_state = app.player_state;
+    let is_minimal = app.minimal;
+    let notice_text = app.shown_message().to_owned();
+    let notice_area = if notice_text.is_empty() {
+        Rect::default()
+    } else {
+        centered_rect(68, 22, size)
+    };
     if app.minimal {
         draw_minimal(frame, app, &pal, anim, size);
         draw_overlays(frame, app, &pal, anim, size);
+        let title_area = Rect::new(size.x, size.y, size.width, size.height.clamp(1, 4));
+        app.fx.process(
+            frame.buffer_mut(),
+            size,
+            crate::fx::FxTick {
+                track: &track_id,
+                tab: &tab_id,
+                title_area,
+                tab_area: Rect::default(),
+                content_area: size,
+                content: content_sig,
+                state: play_state,
+                minimal: is_minimal,
+                notice: &notice_text,
+                notice_area,
+                enabled: fx_enabled,
+            },
+        );
         return;
     }
     let tab_position = app.ui_layout.tab_bar_position.as_str();
@@ -164,9 +152,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_content(frame, app, &pal, anim, vertical[row]);
     draw_custom_sections(frame, app, &pal, anim, "left", vertical[row]);
     draw_custom_sections(frame, app, &pal, anim, "right", vertical[row]);
+    let content_area = vertical[row];
     row += 1;
+    let mut now_playing_area = Rect::default();
     if app.ui_layout.visualizer_height > 0 {
         draw_now_playing(frame, app, &pal, anim, vertical[row]);
+        now_playing_area = vertical[row];
         row += 1;
     }
     if below_height > 0 {
@@ -181,6 +172,29 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_help(frame, app, &pal, vertical[row]);
     }
     draw_overlays(frame, app, &pal, anim, size);
+    let header_area = Rect::new(
+        now_playing_area.x,
+        now_playing_area.y,
+        now_playing_area.width,
+        now_playing_area.height.min(2),
+    );
+    app.fx.process(
+        frame.buffer_mut(),
+        size,
+        crate::fx::FxTick {
+            track: &track_id,
+            tab: &tab_id,
+            title_area: header_area,
+            tab_area,
+            content_area,
+            content: content_sig,
+            state: play_state,
+            minimal: is_minimal,
+            notice: &notice_text,
+            notice_area,
+            enabled: fx_enabled,
+        },
+    );
 }
 fn custom_sections_height(app: &App, position: &str) -> u16 {
     if !app.plugin_ui.allow_lua_ui_changes {
