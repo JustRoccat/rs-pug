@@ -501,9 +501,6 @@ fn activity(track: &Track, paused: bool, art: Option<&str>) -> serde_json::Value
             activity["timestamps"]["end"] =
                 serde_json::Value::from(start.saturating_add(track.duration as u64));
         }
-        if track.url.starts_with("http://") || track.url.starts_with("https://") {
-            activity["buttons"] = serde_json::json!([{"label": "Listen", "url": track.url}]);
-        }
     }
     if let Some(art) = art {
         activity["assets"] = serde_json::json!({
@@ -649,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn playing_activity_has_timestamps_and_button() {
+    fn playing_activity_has_timestamps() {
         let activity = activity(&track(), false, None);
         assert_eq!(activity["type"], 2);
         assert_eq!(activity["status_display_type"], 2);
@@ -657,7 +654,6 @@ mod tests {
         assert_eq!(activity["state"], "Some Artist");
         assert!(activity["timestamps"]["start"].is_number());
         assert!(activity["timestamps"]["end"].is_number());
-        assert_eq!(activity["buttons"][0]["label"], "Listen");
         assert_eq!(activity["details_url"], REPO_URL);
         assert!(activity.get("assets").is_none());
     }
