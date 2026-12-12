@@ -2,26 +2,25 @@
         rustPlatform,
         lib,
         makeBinaryWrapper,
-        mpv,
-        # User could override this with ffmpeg or ffmpeg-full, this default to ffmpeg-headless
-        decoder ? ffmpeg-headless,
+        mpv-unwrapped,
+        # User could override this with ffmpeg-full or ffmpeg-headless, this default to ffmpeg
+        decoder ? ffmpeg,
         # User could override this with yt-dlp-light for lighter binary, this default to yt-dlp
         downloader ? yt-dlp,
         pkg-config,
         yt-dlp,
-        ffmpeg-headless,
+        ffmpeg,
         sqlite,
 }:
 let
         cargo = lib.importTOML ../Cargo.toml;
-        choosenDownloader = lib.optional (downloader != null) downloader;
-        choosenDecoder = lib.optional (decoder != null) decoder;
+        chosenDownloader = lib.optional (downloader != null) downloader;
+        chosenDecoder = lib.optional (decoder != null) decoder;
         runtimeDependencies = [
-                mpv
-                sqlite
+                mpv-unwrapped
         ]
-        ++ choosenDownloader
-        ++ choosenDecoder;
+        ++ chosenDownloader
+        ++ chosenDecoder;
 in
 rustPlatform.buildRustPackage {
         pname = cargo.package.name;
@@ -30,7 +29,6 @@ rustPlatform.buildRustPackage {
 
         cargoLock = {
                 lockFile = ../Cargo.lock;
-
         };
 
         nativeBuildInputs = [
@@ -38,7 +36,9 @@ rustPlatform.buildRustPackage {
                 pkg-config
         ];
 
-        buildInputs = runtimeDependencies;
+        buildInputs = [
+                sqlite
+        ];
 
         postInstall = ''
                 wrapProgram $out/bin/${cargo.package.name} \
