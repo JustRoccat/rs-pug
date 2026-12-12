@@ -22,7 +22,7 @@
                                 in
                                 {
                                         default = pkgs.callPackage ./nix/package.nix { };
-                                        rs-pug = self.package.${system}.default;
+                                        rs-pug = self.packages.${system}.default;
                                 }
                         );
                 };
