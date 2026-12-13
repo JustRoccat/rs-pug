@@ -42,14 +42,20 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     wrapProgram $out/bin/${cargo.package.name} \
-    --prefix PATH :  ${lib.makeBinPath runtimeDependencies}
+    --prefix PATH : ${lib.makeBinPath runtimeDependencies}
   '';
 
   meta = {
     description = cargo.package.description;
     homepage = cargo.package.repository;
     license = lib.licenses.gpl2Only;
-    maintainers = with lib.maintainers; [ pbmine ];
+    maintainers = [
+      {
+        name = "pbmine";
+        github = "pbmine";
+        githubId = 93832445;
+      }
+    ];
     mainProgram = cargo.package.name;
   };
 }
