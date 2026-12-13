@@ -43,9 +43,11 @@
         };
       });
 
-      overlays.default = final: prev: {
-        rs-pug = final.callPackage ./nix/package.nix { };
+      overlays = {
+        rs-pug = final: prev: {
+          rs-pug = final.callPackage ./nix/package.nix { };
+        };
+        default = self.overlays.rs-pug;
       };
     };
-
 }
