@@ -36,6 +36,7 @@ nix run github:JustRoccat/rs-pug
 # or install to profile
 nix profile install github:JustRoccat/rs-pug
 ```
+The community maintains the nix flake.
 
 
 ## What it does
