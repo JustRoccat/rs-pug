@@ -25,6 +25,16 @@ yay -S rs-pug-bin
 git clone https://github.com/JustRoccat/rs-pug
 cd rs-pug
 cargo build --release
+
+```
+
+### Nix
+
+With flakes:
+```bash
+nix run github:JustRoccat/rs-pug
+# or install to profile
+nix profile install github:JustRoccat/rs-pug
 ```
 
 
@@ -68,4 +78,7 @@ This screenshot above is using minimal ui lua from all-rspug repo!
 ![demo](./screenshots/04-image.png)
 
 Our AMAZING contributors
-[LargeModGames](https://github.com/LargeModGames)
+
+- [LargeModGames](https://github.com/LargeModGames)
+
+- [PBMINE](https://github.com/PBMINE)
