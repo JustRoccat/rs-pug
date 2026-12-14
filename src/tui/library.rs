@@ -539,7 +539,7 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
                         .fg(border_color)
                         .add_modifier(Modifier::BOLD),
                 ))
-                .borders(Borders::ALL)
+                .borders(block_borders(app))
                 .border_style(Style::default().fg(border_color)),
         )
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always);

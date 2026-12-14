@@ -61,7 +61,7 @@ pub(super) fn draw_queue_panel(
                 let gauge = Gauge::default()
                     .block(
                         Block::default()
-                            .borders(Borders::ALL)
+                            .borders(block_borders(app))
                             .border_style(Style::default().fg(pal.get_color("dim"))),
                     )
                     .gauge_style(Style::default().fg(vol_color))
@@ -274,7 +274,7 @@ pub(super) fn draw_queue_panel(
                     .fg(border_color)
                     .add_modifier(Modifier::BOLD),
             ))
-            .borders(Borders::ALL)
+            .borders(block_borders(app))
             .border_style(Style::default().fg(border_color)),
     );
     frame.render_stateful_widget(list, chunks[0], &mut state);
@@ -295,7 +295,7 @@ pub(super) fn draw_queue_panel(
     let gauge = Gauge::default()
         .block(
             Block::default()
-                .borders(Borders::ALL)
+                .borders(block_borders(app))
                 .border_style(Style::default().fg(pal.get_color("dim"))),
         )
         .gauge_style(Style::default().fg(vol_color))

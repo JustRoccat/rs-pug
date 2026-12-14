@@ -32,6 +32,11 @@ If you're looking for keybindings, general configuration, EQ, or Sonum, see `doc
 1. Create `~/.config/rs-pug/plugins/hello.lua`:
 
    ```lua
+   -- author: Your Name
+   -- version: 1.0.0
+   -- name: hello
+   -- requires: none
+
    plugin = {}
 
    function plugin.on_key(key, state)
@@ -52,6 +57,24 @@ If you're looking for keybindings, general configuration, EQ, or Sonum, see `doc
 
 Every `.lua` file in the configured directory is treated as a **separate, independent plugin** with its own Lua state. The file must return a table (directly via `return` at the end of the chunk, or by setting the global variable `plugin`, as in the example above): this table is the plugin's entry point. Functions defined in this table are **hooks**: `rs-pug` calls them at the appropriate points in the application's lifecycle.
 
+Every plugin file must start with a header (leading `--` comment lines, before any code):
+
+```lua
+-- author: Your Name
+-- version: 1.0.0
+-- name: hello
+-- requires: none
+```
+
+| Field | Meaning |
+|---|---|
+| `author` | Who wrote the plugin (any non-empty name). |
+| `version` | Plugin version (any non-empty string, e.g. `1.0.0`). Compared dot-by-dot against `requires` entries: numeric parts numerically, the rest lexically (`1.10.0` > `1.2.0`, `1.2` = `1.2.0`). |
+| `name` | The plugin's identity (any non-empty, unique name, e.g. `ticker`). Dependencies reference this name, not the file name: renaming `ticker.lua` to anything else changes nothing for dependents. |
+| `requires` | Other plugins this one calls, as comma-separated entries: a bare name accepts any version (`requires: ticker, clock`), or pin it (`requires: ticker >= 1.2.0`). Operators: `>=`, `<=`, `>`, `<`, `=` (`ticker 1.2.0` means exact). Write `none` when standalone. |
+
+A file missing any of the three fields, or naming a plugin that isn't loaded, is **rejected** (skipped with an error in the warning list). The header must sit at the very top of the file: parsing stops at the first line that isn't a `--` comment (blank lines are skipped).
+
 ## Execution model
 
 ### Loading
@@ -65,9 +88,9 @@ At startup, and on every reload (`reload`), `rs-pug`:
 5. Sets two global variables in the plugin's environment:
    - `ALLOW_LUA_UI_CHANGES` (`boolean`): a copy of the `allow-lua-ui-changes` config flag, readable from inside the script.
    - `plugin`: the entry-point table (also available after a reload, useful if you want to reference it via `plugin.on_key = function(...) ... end` instead of a table literal).
-6. The plugin name used in logs and warnings is the file name without its extension (`hello.lua` → `hello`).
+6. The plugin name used in logs and warnings is the file name without its extension (`hello.lua` -> `hello`).
 
-Load errors (Lua syntax errors, a missing `plugin` table, exceeding the execution time limit while evaluating the top-level chunk) **do not stop** loading the remaining plugins: the offending file is skipped, and the error is added to the warning list (see [Diagnostics](#diagnostics-and-error-handling)).
+Load errors (a missing `author`/`version`/`name`/`requires` header, a malformed `requires` entry, a `requires` entry naming a plugin that isn't loaded or whose version doesn't satisfy the pin, a duplicate plugin `name`, Lua syntax errors, a missing `plugin` table, exceeding the execution time limit while evaluating the top-level chunk) **do not stop** loading the remaining plugins: the offending file is skipped, and the error is added to the warning list (see [Diagnostics](#diagnostics-and-error-handling)).
 
 ### Execution time limit
 
@@ -371,6 +394,18 @@ A snapshot of application state passed to **every** hook that takes a `state` ar
 | `search_query` | `string` | Current text in the search field (Discover). |
 | `album_search_query` | `string` | Current text in the album search field. |
 | `queue_len` | `number` | Number of tracks in the queue. |
+| `current_song` | `Song \| nil` | Currently playing track, if any. Same shape as search-result songs. |
+| `position` | `number` | Playback position, in seconds. |
+| `duration` | `number` | Track duration, in seconds (0 when unknown). |
+| `speed` | `number` | Playback speed (e.g. `1.0`, `1.5`). |
+| `focus` | `string` | `"search"`, `"results"`, or `"queue"`. |
+| `search_mode` | `boolean` | Whether query-typing mode is active. |
+| `selected_result` | `number` | 0-based selected search result. |
+| `selected_album_result` | `number` | 0-based selected album. |
+| `selected_queue` | `number` | 0-based selected queue entry. |
+| `theme` | `string` | Effective theme name (`dark`, `light`, `nord`, `gruvbox`, `mono`, or custom). |
+| `visualizer_style` | `string` | Effective visualizer style (`bars`, `wave`, ...). |
+| `minimal` | `boolean` | Whether minimal view is active. |
 
 #### `PluginUiLayoutState`
 
@@ -381,6 +416,10 @@ A snapshot of application state passed to **every** hook that takes a `state` ar
 | `tab_bar_position` | `string` | `"top"`, `"bottom"`, `"left"`, or `"right"`. |
 | `tabs_width` | `number` | Width of the tab bar, in columns (applies to `left`/`right` positions). |
 | `queue_position` | `string` | `"left"` or `"right"`. |
+| `show_search_bar` | `boolean` | Whether the search bar is visible. |
+| `show_tabs` | `boolean` | Whether the tab bar is visible. |
+| `show_now_playing` | `boolean` | Whether the now-playing block is visible. |
+| `show_borders` | `boolean` | Whether plugin-controllable blocks draw borders. |
 
 ### `PluginEvent`
 
@@ -388,23 +427,45 @@ Represents a core event (`CoreEvent`) passed to `on_event`.
 
 | Field | Lua type | Description |
 |---|---|---|
-| `kind` | `string` | See table below. |
-| `message` | `string \| nil` | Context-dependent text message (depends on `kind`). |
-| `value` | `number \| nil` | Context-dependent numeric value (depends on `kind`). |
+| `kind` | `string` | Legacy kind, unchanged for backwards compatibility. See table below. |
+| `detail` | `string \| nil` | Specific event name. New plugins should match on this; old plugins can keep matching on `kind`. |
+| `message` | `string \| nil` | Context-dependent text message (depends on `detail`). |
+| `value` | `number \| nil` | Context-dependent numeric value (depends on `detail`). Kept for backwards compatibility; for `progress` it mirrors `position`. |
+| `song` | `Song \| nil` | Track attached to the event (`started`, `fallback`), if any. |
+| `position` | `number \| nil` | Playback position, in seconds (`progress`). |
+| `duration` | `number \| nil` | Track duration, in seconds (`progress`, `started`, `fallback`). |
 
-`CoreEvent` → `kind` / `message` / `value` mapping:
+`CoreEvent` -> `kind` / `detail` / `message` / `value` mapping (`kind` is frozen, `detail` carries the new name):
 
-| Core `CoreEvent` | `kind` | `message` | `value` |
-|---|---|---|---|
-| `Started(song)` | `"started"` | track title | - |
-| `SearchDone(songs)` | `"search_done"` | - | number of results |
-| `AlbumSearchDone(albums)` | `"album_search_done"` | - | number of results |
-| `Progress { position, .. }` | `"progress"` | - | playback position, in seconds |
-| `Error(msg)` | `"error"` | error text | - |
-| any other (`Paused`, `Resumed`, `TrackFinished`, `VolumeChanged`, `MuteChanged`, `SearchFailed`, `AlbumSearchFailed`, `LibraryRefreshDone`, `DownloadFinished`) | `"event"` | `nil` | `nil` |
+| Core `CoreEvent` | `kind` | `detail` | `message` | `value` |
+|---|---|---|---|---|
+| `Started(song)` | `"started"` | `"started"` | track title | - (`song` + `duration` also set) |
+| `SearchDone(songs)` | `"search_done"` | `"search_done"` | - | number of results |
+| `AlbumSearchDone(albums)` | `"album_search_done"` | `"album_search_done"` | - | number of results |
+| `Progress { position, duration }` | `"progress"` | `"progress"` | - | playback position, in seconds (`position` + `duration` also set) |
+| `Paused` | `"event"` | `"paused"` | - | - |
+| `Resumed` | `"event"` | `"resumed"` | - | - |
+| `TrackFinished` | `"event"` | `"track_finished"` | - | - |
+| `VolumeChanged(volume)` | `"event"` | `"volume_changed"` | - | new volume |
+| `MuteChanged(muted)` | `"event"` | `"mute_changed"` | `"muted"` / `"unmuted"` | `1` / `0` |
+| `YtFallback { song, label }` | `"event"` | `"fallback"` | fallback label | - (`song` + `duration` also set) |
+| `Error(msg)` | `"error"` | `"error"` | error text | - |
+| any other (`SearchFailed`, `AlbumSearchFailed`, `LibraryRefreshDone`, `DownloadFinished`, `AlbumExpanded`, ...) | `"event"` | `"event"` | `nil` | `nil` |
 
-> [!TIP]
-> Events that aren't mapped to a dedicated `kind` still trigger `on_event` (with `kind = "event"` and no extra data): if you need to react specifically to, say, a volume change, check `state.volume` on every call instead of relying on a dedicated `kind`.
+```lua
+function plugin.on_event(event, state)
+  local detail = event.detail or event.kind
+  if detail == "volume_changed" then
+    return { flash = "Volume: " .. tostring(event.value), flash_seconds = 1 }
+  end
+  if detail == "paused" then
+    return { flash = "Paused" }
+  end
+end
+```
+
+> [!NOTE]
+> `kind` is intentionally frozen: `paused`, `resumed`, `track_finished`, `volume_changed`, `mute_changed` and `fallback` still arrive as `kind = "event"` so existing plugins keep working. Check `detail` for the specific name.
 
 ### `PluginDispatch`
 
@@ -437,13 +498,30 @@ A tagged union (`{ type = "...", ... }`) representing a command sent to the play
 | `search` | `query: string` | Runs a search as if the query were typed and `Enter` pressed. |
 | `search_albums` | `query: string` | Same as above, for the albums view. |
 | `seek` | `seconds: number` (integer) | Seeks by the given number of seconds (positive = forward). |
+| `seek_to` | `position: number` | Seeks to an absolute position, in seconds. |
 | `toggle_pause` | - | Toggles pause/play. |
+| `pause` | - | Pauses playback. |
+| `resume` | - | Resumes playback. |
+| `stop` | - | Stops playback. |
 | `toggle_mute` | - | Toggles mute. |
+| `set_muted` | `muted: boolean` | Sets mute explicitly. |
 | `volume_up` | - | Increases volume by the default step. |
 | `volume_down` | - | Decreases volume by the default step. |
 | `next` | - | Next track. |
 | `prev` | - | Previous track. |
 | `set_volume` | `value: number` (0-255, effectively 0-100) | Sets volume to a specific value. |
+| `set_speed` | `speed: number` (0.25-2.0) | Sets playback speed; clamped to `0.25`-`2.0`. |
+| `speed_up` | - | Increases speed by `0.05x`. |
+| `speed_down` | - | Decreases speed by `0.05x`. |
+| `speed_reset` | - | Resets speed to `1.0x`. |
+| `cycle_repeat` | - | Cycles repeat `off` -> `one` -> `all`. |
+| `set_repeat` | `mode: string` (`"off"` / `"one"` / `"all"`) | Sets repeat mode explicitly. |
+| `shuffle_queue` | - | Shuffles the queue, keeping the current track first. |
+| `clear_queue` | - | Removes every track from the queue. |
+| `remove_queue` | `index: number` (0-based) | Removes one queue entry; out-of-range is ignored. |
+| `play_queue_index` | `index: number` (0-based) | Starts playback of the queue entry at `index`. |
+| `enqueue` | `song: Song` | Appends a track to the queue (plays immediately if idle). |
+| `enqueue_next` | `song: Song` | Inserts a track to play next (after the current song). |
 | `play_url` | `url: string`, `title: string \| nil` | Plays any URL/path, optionally with a custom title. |
 | `raw_mpv` | `command: any` (any JSON value) | Sends a raw IPC command to `mpv`, unvalidated by `rs-pug`. |
 
@@ -472,6 +550,15 @@ Point changes to UI state returned in the `ui` field of `PluginDispatch`. All fi
 | `set_selected_result` | `number \| nil` | 0-based index of the selected search result; clamped to the list's range. |
 | `set_selected_album_result` | `number \| nil` | Same, for the album list. |
 | `set_selected_queue` | `number \| nil` | 0-based index of the selected queue entry. |
+| `set_volume` | `number \| nil` | Sets player volume (0-130, effectively 0-100). Sent as a core command. |
+| `set_muted` | `boolean \| nil` | Mutes/unmutes the player. Sent as a core command. |
+| `set_repeat_mode` | `string \| nil` | `"off"`, `"one"`, or `"all"`. Unknown values warn and are ignored. |
+| `set_speed` | `number \| nil` | Sets playback speed (clamped to 0.25-2.0). |
+| `set_position` | `number \| nil` | Seeks to an absolute position, in seconds. Sent as a core command. |
+| `clear_queue` | `boolean \| nil` | When `true`, removes every track from the queue. |
+| `shuffle_queue` | `boolean \| nil` | When `true`, shuffles the queue, keeping the current track first. |
+| `play_queue_index` | `number \| nil` | 0-based queue index to start playing immediately. |
+| `remove_queue_index` | `number \| nil` | 0-based queue index to remove. |
 | `layout` | [`PluginUiLayoutPatch`](#pluginuilayoutpatch) | A point change to the layout. Only applied when `allow-lua-ui-changes = true`: silently ignored otherwise. |
 
 ### `PluginUiLayoutPatch`
@@ -485,6 +572,11 @@ A subset of `PluginLayoutConfig` fields available directly from `on_key`/`on_eve
 | `tab_bar_position` | `string \| nil` |
 | `tabs_width` | `number \| nil` |
 | `queue_position` | `string \| nil` |
+| `show_search_bar` | `boolean \| nil` |
+| `show_tabs` | `boolean \| nil` |
+| `show_now_playing` | `boolean \| nil` |
+| `show_borders` | `boolean \| nil` |
+| `visualizer_style` | `string \| nil` |
 | `hide_sections` | `string[]` |
 | `show_sections` | `string[]` |
 
@@ -493,7 +585,13 @@ A subset of `PluginLayoutConfig` fields available directly from `on_key`/`on_eve
 | Field | Lua type | Required | Description |
 |---|---|---|---|
 | `title` | `string` | yes | Panel/window title. |
-| `target` | `string \| nil` | no | One of `"main"`, `"results"`, `"queue"`, `"overlay"`. Missing = treated like `"main"`/`"results"` (shown in the results panel on a plugin/custom tab). |
+| `target` | `string \| nil` | no | One of `"main"`, `"results"`, `"queue"`, `"overlay"`, `"header"`, `"footer"`. Missing = treated like `"main"`/`"results"` (shown in the results panel on a plugin/custom tab). `"header"`/`"footer"` render as floating full-width bars at the top/bottom of the screen, always visible. |
+| `subtitle` | `string \| nil` | no | Secondary title shown after `title` as `"title - subtitle"`. |
+| `position` | `string \| nil` | no | Only for `target = "overlay"`: `"top_right"` (default), `"top_left"`, `"bottom_right"`, `"bottom_left"`. |
+| `width` | `number \| nil` | no | Width in columns (overlay only; clamped to the screen). |
+| `height` | `number \| nil` | no | Max visible rows (overlay only; 1-20, default 10). |
+| `border` | `string \| nil` | no | Border color as a palette name (`text`, `dim`, `muted`, `info`, `warn`, `ok`, `primary`, `accent2`, `accent3`). Defaults to the accent color. |
+| `no_border` | `boolean \| nil` | no | When `true`, renders without a border (also when `show_borders = false`). |
 | `lines` | `string[]` | no | **Deprecated.** A list of plain text lines. If `items` is empty and `lines` isn't, each line is automatically converted to `{ type = "text", text = <line> }`. |
 | `items` | [`PluginPanelItem`](#pluginpanelitem)`[]` | no | The preferred way to describe a panel's content. |
 
@@ -505,17 +603,24 @@ A tagged union. Used both in `PluginPanel.items` and in `on_ui_sections`/`on_ui_
 |---|---|---|
 | `text` | `text: string` | A plain text line. |
 | `info` | `text: string` | A line in the "info" color. |
+| `warn` | `text: string` | Bold line in the "warn" color. |
+| `error` | `text: string` | Bold + reversed line in the "warn" color. |
+| `success` | `text: string` | Bold line in the "ok" color. |
+| `muted` | `text: string` | A line in the "muted" color. |
+| `styled` | `text: string`, `fg: string \| nil`, `bg: string \| nil`, `bold: boolean \| nil` | Free colors from the palette (`text`, `dim`, `muted`, `info`, `warn`, `ok`, `primary`, `accent2`, `accent3`). Unknown names fall back to the defaults. |
 | `option` | `key: string`, `value: string` | `"key: value"`, `key` in the warning color. |
 | `stat` | `label: string`, `value: string` | `"label value"`, `value` in the "ok" color. |
 | `separator` | - | A horizontal separator line. |
 | `header` | `text: string` | A bold heading. |
-| `keybind` | `key: string`, `action: string` | `"key → action"`. |
+| `keybind` | `key: string`, `action: string` | `"key -> action"`. |
 | `progress` | `label: string \| nil`, `percent: number` | An ASCII progress bar (10 segments) plus a percentage value. `percent` is clamped to 0-100. |
 
 ```lua
 items = {
   { type = "header", text = "Stats" },
   { type = "stat", label = "volume", value = tostring(state.volume) },
+  { type = "styled", text = "custom accent", fg = "accent2", bold = true },
+  { type = "warn", text = "low battery" },
   { type = "separator" },
   { type = "progress", label = "buffer", percent = 87 },
 }
@@ -566,16 +671,25 @@ Returned directly from `on_ui_update` (flat shape) or as the `.layout` field fro
 | `show_volume_bar` | `boolean \| nil` | - | Visibility of the volume bar. |
 | `show_statusbar` | `boolean \| nil` | - | Visibility of the status bar. |
 | `show_keybind_hints` | `boolean \| nil` | - | Visibility of keybinding hints. |
+| `show_search_bar` | `boolean \| nil` | - | Visibility of the search bar. |
+| `show_tabs` | `boolean \| nil` | - | Visibility of the tab bar. |
+| `show_now_playing` | `boolean \| nil` | - | Visibility of the now-playing + visualizer block. |
+| `show_borders` | `boolean \| nil` | - | When `false`, all plugin-controllable blocks render without borders. Dialogs keep theirs. |
 | `tab_bar_position` | `string \| nil` | `"top"`, `"bottom"`, `"left"`, `"right"` (other values rejected with a warning) | Position of the tab bar. |
 | `tabs_width` | `number \| nil` | 12-40 | Width of the tab bar (for `left`/`right` positions). |
 | `queue_position` | `string \| nil` | `"left"`, `"right"` (other values rejected with a warning) | Which side the queue renders on. |
-| `hide` | `string[]` | `"visualizer"`, `"progress_bar"`, `"volume_bar"`, `"statusbar"`, `"keybind_hints"` (other values ignored with a warning) | Hides fixed UI elements (a shortcut for the corresponding `show_*`/`visualizer_height` fields). |
+| `tabs_title` | `string \| nil` | - | Custom tab-bar title (default `"   R S - P U G  "` / `" TABS "`). |
+| `now_playing_title` | `string \| nil` | - | Custom now-playing title (default `"   NOW PLAYING "`). |
+| `progress_title` | `string \| nil` | - | Custom progress title (default `" PROGRESS "`). |
+| `statusbar_title` | `string \| nil` | - | Custom statusbar title (default `" STATUS "`). |
+| `visualizer_style` | `string \| nil` | normalized via `normalize_visualizer_style` | Visualizer style override (`bars`, `wave`, ...). |
+| `hide` | `string[]` | `"visualizer"`, `"progress_bar"`, `"volume_bar"`, `"statusbar"`, `"keybind_hints"`, `"search_bar"`, `"tabs"`, `"now_playing"`, `"borders"` (other values ignored with a warning) | Hides fixed UI elements (a shortcut for the corresponding `show_*`/`visualizer_height` fields). |
 | `custom_sections` | [`PluginCustomSection`](#plugincustomsection)`[]` | - | Defines new UI areas, populated by `on_ui_sections`. |
 | `hide_sections` | `string[]` | any custom section `id` | Hides the given custom sections. |
 | `show_sections` | `string[]` | any custom section `id` | Reveals the given sections (removes them from the hidden list). |
 
 > [!NOTE]
-> `hide`/`show_*` on `PluginLayoutConfig` (fixed UI elements: progress bar, volume bar, status bar, hints, visualizer) is a **different mechanism** from `hide_sections`/`show_sections` (your own custom sections from `custom_sections`). Don't mix identifiers between the two.
+> `hide`/`show_*` on `PluginLayoutConfig` (fixed UI elements: progress bar, volume bar, status bar, hints, search bar, tabs, now-playing, borders, visualizer) is a **different mechanism** from `hide_sections`/`show_sections` (your own custom sections from `custom_sections`). Don't mix identifiers between the two.
 
 ### `PluginUiInject`
 
@@ -588,6 +702,10 @@ Returned from `on_ui_inject`. All fields are lists of [`PluginPanelItem`](#plugi
 | `queue_top` | At the top of the queue panel. |
 | `queue_bottom` | At the bottom of the queue panel. |
 | `statusbar_extra` | Appended next to the latest warning in the status bar. |
+| `player_top` | Prepended to the now-playing rows (above the visualizer). |
+| `player_bottom` | Appended to the now-playing rows (below the visualizer). |
+| `header_top` | Full-width block above the search bar (own reserved height). |
+| `footer_bottom` | Full-width block below the status bar (own reserved height). |
 
 ### `PluginCustomSection`
 
@@ -596,15 +714,20 @@ An entry in the `layout.custom_sections` list of `PluginLayoutConfig`.
 | Field | Lua type | Required | Default | Description |
 |---|---|---|---|---|
 | `id` | `string` | yes (non-empty, unique) | - | Section identifier. Also used as the key in `on_ui_sections`'s return value and in `hide_sections`/`show_sections`. |
-| `position` | `string` | no | `"below_player"` | One of `"above_player"`, `"below_player"`, `"left"`, `"right"`. Any other value is rejected with a warning. |
+| `position` | `string` | no | `"below_player"` | One of `"top"`, `"above_player"`, `"below_player"`, `"bottom"`, `"left"`, `"right"`. `"top"` renders above the search bar, `"bottom"` below the status bar. Any other value is rejected with a warning. |
 | `width` | `number \| nil` | no | - | Width in columns (for `left`/`right`; if omitted, split evenly among sections at the same position). |
 | `height` | `number \| nil` | no | 3 | Height in rows. |
+| `title` | `string \| nil` | no | `id` | Custom block title (default is the section `id`). |
+| `border` | `string \| nil` | no | accent color | Border color as a palette name. |
+| `no_border` | `boolean \| nil` | no | `false` | When `true`, renders without a border. |
 | `content` | `string \| nil` | no | - | **Reserved, currently unused by the renderer.** The section's actual content comes exclusively from `on_ui_sections`, returned under a key equal to this section's `id`. |
 
 ```lua
 layout = {
   custom_sections = {
     { id = "clock", position = "above_player", height = 1 },
+    { id = "ticker", position = "top", height = 1, title = "TICKER", border = "info" },
+    { id = "footer", position = "bottom", height = 2, no_border = true },
   },
 }
 ```
@@ -621,12 +744,12 @@ The `key` argument passed to `on_key` is a string generated by `ui_helpers::desc
 | `Tab` | `tab` | |
 | `Backspace` | `backspace` | |
 | `←` | `left` | |
-| `→` | `right` | |
+| `->` | `right` | |
 | `↑` | `up` | |
 | `↓` | `down` | |
 | `PageUp` | `page_up` | |
 | `PageDown` | `page_down` | |
-| `F1`-`F12` | `f1`…`f12` | |
+| `F1`-`F12` | `f1`...`f12` | |
 | any other key code (e.g. `Home`, `End`, `Delete`) | `other` | Indistinguishable from each other: they all map to the same `"other"` label. |
 
 **Ctrl and Alt modifiers are not encoded in the label passed to `on_key`.** `Ctrl+r` and plain `r` produce the same base label `char:r` (the code path that feeds `on_key` only inspects the Shift modifier, via the letter's case). If your plugin needs to distinguish Ctrl/Alt combinations, that's not possible through `on_key` in the current API: consider using `rs-pug`'s built-in key remapping in `config.toml` (`[keybinds]`, see `docs-usage.md`) instead, which encodes modifiers as `C-`/`M-`/`S-` prefixes at the `rs-pug` level, outside the plugin system.
@@ -640,7 +763,7 @@ When more than one `.lua` file is present in the directory, `rs-pug` calls the g
 | Hook | Merge strategy |
 |---|---|
 | `on_search_query`, `on_search_results`, `on_song_start` | **Pipeline.** Plugin *N*'s result becomes plugin *N+1*'s input, in file-load order. |
-| `on_key`, `on_event` (`PluginDispatch` scalar fields: `flash`, `flash_seconds`, `ui.set_tab`, `ui.set_search_query`, `ui.set_album_search_query`, `ui.set_focus`, `ui.set_search_mode`, `ui.set_selected_result`, `ui.set_selected_album_result`, `ui.set_selected_queue`) | **First plugin that sets the field wins** (later calls setting the same field no longer overwrite an already-set value). |
+| `on_key`, `on_event` (`PluginDispatch` scalar fields: `flash`, `flash_seconds`, `ui.set_tab`, `ui.set_search_query`, `ui.set_album_search_query`, `ui.set_focus`, `ui.set_search_mode`, `ui.set_selected_result`, `ui.set_selected_album_result`, `ui.set_selected_queue`, `ui.set_volume`, `ui.set_muted`, `ui.set_repeat_mode`, `ui.set_speed`, `ui.set_position`, `ui.clear_queue`, `ui.shuffle_queue`, `ui.play_queue_index`, `ui.remove_queue_index`) | **First plugin that sets the field wins** (later calls setting the same field no longer overwrite an already-set value). |
 | `on_key`, `on_event` (`consume`) | **Logical OR**: it's enough for one plugin to return `true`. |
 | `on_key`, `on_event` (`core_actions`) | **Concatenation**: actions from every plugin are collected and all executed, in load order. |
 | `on_key`, `on_event` (`ui.layout`, i.e. [`PluginUiLayoutPatch`](#pluginuilayoutpatch)) | **Last plugin that sets the field wins** (the opposite of the rest of `PluginDispatch`!). The `hide_sections`/`show_sections` lists are concatenated. |
@@ -653,7 +776,7 @@ When more than one `.lua` file is present in the directory, `rs-pug` calls the g
 | `on_ui_config`/`on_ui_update` (`layout`, scalar fields of [`PluginLayoutConfig`](#pluginlayoutconfig)) | **Last plugin that sets the field wins** (`Some` overwrites a previous `Some`). |
 | `layout.hide`, `layout.hide_sections`, `layout.show_sections`, `layout.custom_sections` | **Concatenation.** |
 | `on_ui_sections` | **Overwrite by key**: if two plugins return an entry for the same `section_id`, **the last one wins** (the whole entry, not a per-item merge). |
-| `on_ui_inject` | **Concatenation** of all five lists across every plugin. |
+| `on_ui_inject` | **Concatenation** of all nine lists (`results_top`, `results_bottom`, `queue_top`, `queue_bottom`, `statusbar_extra`, `player_top`, `player_bottom`, `header_top`, `footer_bottom`) across every plugin. |
 
 > [!IMPORTANT]
 > Note the asymmetry: scalar fields in `PluginDispatch.ui` (e.g. `set_tab`) follow "first wins", while `PluginDispatch.ui.layout` and `PluginLayoutConfig` follow "last wins". If you're writing several cooperating plugins, assign clear ownership of each field between them instead of relying on load order (which, again, is not guaranteed: see [Execution model](#execution-model)).
@@ -670,6 +793,10 @@ Lua ERROR [plugin_name.hook_name]: error text
 
 - A syntax or execution error in the top-level chunk while loading the file (`load failed: ...`).
 - No `plugin` table after evaluating the chunk (`missing plugin table: ...`).
+- A missing `author`, `version`, `name` or `requires` header at the top of the file (`missing plugin header: ...`).
+- A malformed `requires` entry (`invalid plugin header entry in 'requires': ...`, e.g. an unknown operator).
+- A `requires` entry naming a plugin that isn't loaded (`requires unknown plugin: ...`), or whose loaded version doesn't satisfy the pin (`requires ticker >= 2.0.0 but loaded 1.5.0`).
+- Two plugins declaring the same `name` (`duplicate plugin name: ...`); both are skipped.
 - A hook exists but isn't a function (`hook is not a function`).
 - A runtime error or exceeding the time limit **inside**: `on_ui_config`, `on_ui_sections`, `on_ui_inject`, `on_ui_update` (`hook call failed: ...`).
 - An invalid returned shape (doesn't match the expected type) from: `on_key`/`on_event` (`invalid dispatch return: ...`), `on_ui_config`/`on_ui_sections`/`on_ui_inject`/`on_ui_update` (`invalid return shape: ...`).
@@ -701,6 +828,10 @@ Runtime errors, timeouts and shape mismatches in `on_search_query`, `on_search_r
 
 ```lua
 -- ~/.config/rs-pug/plugins/search_boost.lua
+-- author: Your Name
+-- version: 1.0.0
+-- name: search-boost
+-- requires: none
 plugin = {}
 
 function plugin.on_search_query(query)
@@ -726,6 +857,10 @@ return plugin
 
 ```lua
 -- ~/.config/rs-pug/plugins/quick_seek.lua
+-- author: Your Name
+-- version: 1.0.0
+-- name: quick-seek
+-- requires: none
 plugin = {}
 
 local SEEK_STEP = 15
@@ -756,6 +891,10 @@ return plugin
 
 ```lua
 -- ~/.config/rs-pug/plugins/now_playing_overlay.lua
+-- author: Your Name
+-- version: 1.0.0
+-- name: now-playing
+-- requires: none
 plugin = {}
 
 function plugin.on_ui_panels(state)
@@ -781,6 +920,10 @@ return plugin
 
 ```lua
 -- ~/.config/rs-pug/plugins/compact_ui.lua
+-- author: Your Name
+-- version: 1.0.0
+-- name: compact-ui
+-- requires: none
 plugin = {}
 
 if not ALLOW_LUA_UI_CHANGES then
@@ -824,9 +967,123 @@ end
 return plugin
 ```
 
+### 5. A plugin that drives the player (pause, speed, queue)
+
+```lua
+-- ~/.config/rs-pug/plugins/player_control.lua
+-- author: Your Name
+-- version: 1.0.0
+-- name: player-control
+-- requires: none
+plugin = {}
+
+function plugin.on_key(key, state)
+  if key == "char:P" then
+    return { consume = true, core_actions = { { type = "pause" } }, flash = "Paused" }
+  end
+  if key == "char:R" then
+    return {
+      consume = true,
+      core_actions = { { type = "set_repeat", mode = "one" } },
+      flash = "Repeat one",
+    }
+  end
+  if key == "char:S" then
+    return {
+      consume = true,
+      core_actions = { { type = "speed_up" } },
+      ui = { set_speed = (state.speed or 1.0) + 0.05, set_muted = false },
+      flash = string.format("Speed %.2fx", (state.speed or 1.0) + 0.05),
+    }
+  end
+end
+
+function plugin.on_event(event, state)
+  local detail = event.detail or event.kind
+  if detail == "volume_changed" then
+    return { flash = "Volume: " .. tostring(event.value), flash_seconds = 1 }
+  end
+  if detail == "progress" and event.position and event.duration then
+    if event.duration > 0 and event.position >= event.duration - 5 then
+      return { flash = "Ending soon...", flash_seconds = 1 }
+    end
+  end
+end
+
+return plugin
+```
+
+### 6. A plugin that fully reskins the UI (requires `allow-lua-ui-changes = true`)
+
+```lua
+-- ~/.config/rs-pug/plugins/minimal_focus.lua
+-- author: Your Name
+-- version: 1.0.0
+-- name: minimal-focus
+-- requires: none
+plugin = {}
+
+function plugin.on_ui_config(state)
+  return {
+    layout = {
+      show_tabs = false,
+      show_search_bar = state.queue_len == 0,
+      show_borders = false,
+      tabs_title = "MUSIC",
+      now_playing_title = " NP ",
+      statusbar_title = " INFO ",
+      visualizer_style = "wave",
+      hide = { "volume_bar" },
+      custom_sections = {
+        { id = "ticker", position = "top", height = 1, title = "TICKER", border = "info" },
+      },
+    },
+  }
+end
+
+function plugin.on_ui_sections(state)
+  return {
+    ticker = {
+      { type = "styled", text = "queue: " .. state.queue_len, fg = "accent2", bold = true },
+    },
+  }
+end
+
+function plugin.on_ui_panels(state)
+  return {
+    {
+      title = "Heads-up",
+      target = "header",
+      items = { { type = "warn", text = "focus mode" } },
+    },
+    {
+      title = "Mini",
+      target = "overlay",
+      position = "bottom_right",
+      width = 28,
+      height = 4,
+      border = "ok",
+      items = {
+        { type = "stat", label = "vol", value = tostring(state.volume) },
+        { type = "progress", label = "queue", percent = math.min(100, state.queue_len * 10) },
+      },
+    },
+  }
+end
+
+function plugin.on_ui_inject(state)
+  return {
+    player_top = { { type = "muted", text = "theme: " .. state.theme } },
+    header_top = { { type = "styled", text = "hello", fg = "primary", bold = true } },
+  }
+end
+
+return plugin
+```
+
 ## Best practices and limitations
 
-- **Filter early.** `on_event` fires on every `CoreEvent`, including several times per second during `progress`. Check `event.kind` at the very top of the function before doing anything expensive.
+- **Filter early.** `on_event` fires on every `CoreEvent`, including several times per second during `progress`. Check `event.detail or event.kind` at the very top of the function before doing anything expensive.
 - **Don't assume file order.** Plugin load order within the directory is not guaranteed. If your plugins must cooperate in a specific order, consider merging them into a single `.lua` file.
 - **Remember the `layout` merge asymmetry.** `PluginDispatch.ui` scalar fields: first wins; `ui.layout`/`PluginLayoutConfig` scalar fields: last wins. See [Merging results](#merging-results-from-multiple-plugins).
 - **Return `nil`, not an empty table, when nothing changes.** For most hooks this is semantically equivalent, but for `on_ui_sections`/`on_ui_config`/`on_ui_update` it more clearly communicates intent and avoids overwriting another plugin's state with an empty value where "last wins" applies.

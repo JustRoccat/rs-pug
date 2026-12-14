@@ -38,10 +38,13 @@ pub(super) fn draw_tabs(
         .block(
             Block::default()
                 .title(Span::styled(
-                    "   R S - P U G   ",
+                    app.ui_layout
+                        .tabs_title
+                        .as_deref()
+                        .unwrap_or("   R S - P U G   "),
                     Style::default().fg(anim).add_modifier(Modifier::BOLD),
                 ))
-                .borders(Borders::ALL)
+                .borders(block_borders(app))
                 .border_style(Style::default().fg(anim)),
         )
         .style(Style::default().fg(pal.get_color("muted")))
@@ -99,18 +102,20 @@ pub(super) fn draw_tabs_vertical(
             }
         })
         .collect();
-    let tabs_title = if app.opt_icons {
-        format!(" {}  TABS ", crate::icons::nf::MUSIC)
-    } else {
-        " TABS ".to_owned()
-    };
+    let tabs_title = app.ui_layout.tabs_title.clone().unwrap_or_else(|| {
+        if app.opt_icons {
+            format!(" {}  TABS ", crate::icons::nf::MUSIC)
+        } else {
+            " TABS ".to_owned()
+        }
+    });
     let list = List::new(items).block(
         Block::default()
             .title(Span::styled(
                 tabs_title,
                 Style::default().fg(anim).add_modifier(Modifier::BOLD),
             ))
-            .borders(Borders::ALL)
+            .borders(block_borders(app))
             .border_style(Style::default().fg(anim)),
     );
     frame.render_widget(list, area);

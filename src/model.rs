@@ -102,7 +102,7 @@ use crate::plugins::{
 };
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Song {
     pub id: String,
     pub title: String,
@@ -291,9 +291,17 @@ pub struct UiLayout {
     pub show_volume_bar: bool,
     pub show_statusbar: bool,
     pub show_keybind_hints: bool,
+    pub show_search_bar: bool,
+    pub show_tabs: bool,
+    pub show_now_playing: bool,
+    pub show_borders: bool,
     pub tab_bar_position: String,
     pub tabs_width: u16,
     pub queue_position: String,
+    pub tabs_title: Option<String>,
+    pub now_playing_title: Option<String>,
+    pub progress_title: Option<String>,
+    pub statusbar_title: Option<String>,
 }
 impl Default for UiLayout {
     fn default() -> Self {
@@ -304,9 +312,17 @@ impl Default for UiLayout {
             show_volume_bar: true,
             show_statusbar: true,
             show_keybind_hints: true,
+            show_search_bar: true,
+            show_tabs: true,
+            show_now_playing: true,
+            show_borders: true,
             tab_bar_position: "top".to_owned(),
             tabs_width: 22,
             queue_position: "right".to_owned(),
+            tabs_title: None,
+            now_playing_title: None,
+            progress_title: None,
+            statusbar_title: None,
         }
     }
 }
@@ -867,6 +883,10 @@ impl App {
             tab_bar_position: self.ui_layout.tab_bar_position.clone(),
             tabs_width: self.ui_layout.tabs_width,
             queue_position: self.ui_layout.queue_position.clone(),
+            show_search_bar: self.ui_layout.show_search_bar,
+            show_tabs: self.ui_layout.show_tabs,
+            show_now_playing: self.ui_layout.show_now_playing,
+            show_borders: self.ui_layout.show_borders,
         }
     }
     pub fn visible_section_ids(&self) -> Vec<String> {

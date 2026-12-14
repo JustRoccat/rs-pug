@@ -31,16 +31,21 @@ pub enum CoreCmd {
     Play(Song),
     SmartQueue(Song),
     TogglePause,
+    SetPaused(bool),
+    Stop,
     VolumeUp,
     VolumeDown,
     SetVolume(u8),
     SeekBy(i32),
+    SeekTo(f64),
+    SetSpeed(f32),
     PlayUrl {
         url: String,
         title: Option<String>,
     },
     RawMpv(Value),
     ToggleMute,
+    SetMuted(bool),
     Next,
     Prev,
     UpdateSearchSource(
@@ -290,10 +295,14 @@ impl Core {
                             Ok(())
                         }
                         CoreCmd::TogglePause => self.toggle_pause(&tx).await,
+                        CoreCmd::SetPaused(paused) => self.set_paused(paused, &tx).await,
+                        CoreCmd::Stop => self.stop(&tx).await,
                         CoreCmd::VolumeUp => self.change_volume(5, &tx).await,
                         CoreCmd::VolumeDown => self.change_volume(-5, &tx).await,
                         CoreCmd::SetVolume(value) => self.set_volume(value, &tx).await,
                         CoreCmd::SeekBy(seconds) => self.seek_by(seconds, &tx).await,
+                        CoreCmd::SeekTo(position) => self.seek_to(position, &tx).await,
+                        CoreCmd::SetSpeed(speed) => self.set_speed(speed, &tx).await,
                         CoreCmd::PlayUrl { url, title } => {
                             let song = Song {
                                 id: url.clone(),
@@ -308,6 +317,7 @@ impl Core {
                         }
                         CoreCmd::RawMpv(command) => self.mpv.cmd(command).await,
                         CoreCmd::ToggleMute => self.toggle_mute(&tx).await,
+                        CoreCmd::SetMuted(muted) => self.set_muted(muted, &tx).await,
                         CoreCmd::Next => self.next(&tx).await,
                         CoreCmd::Prev => self.prev(&tx).await,
                         CoreCmd::DownloadSong { song, path, format } => {
@@ -399,6 +409,22 @@ impl Core {
         let _ = tx.send(CoreEvent::Paused);
         Ok(())
     }
+    async fn set_paused(&self, paused: bool, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+        self.mpv
+            .cmd(json!(["set_property", "pause", paused]))
+            .await?;
+        let _ = tx.send(if paused {
+            CoreEvent::Paused
+        } else {
+            CoreEvent::Resumed
+        });
+        Ok(())
+    }
+    async fn stop(&self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+        self.mpv.cmd(json!(["stop"])).await?;
+        let _ = tx.send(CoreEvent::TrackFinished);
+        Ok(())
+    }
     async fn next(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         self.mpv.cmd(json!(["playlist-next", "force"])).await?;
         self.last_nav = Some(std::time::Instant::now());
@@ -448,9 +474,34 @@ impl Core {
         let _ = tx.send(CoreEvent::Resumed);
         Ok(())
     }
+    async fn seek_to(&self, position: f64, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+        self.mpv
+            .cmd(json!(["seek", position.max(0.0), "absolute"]))
+            .await?;
+        let _ = tx.send(CoreEvent::Resumed);
+        Ok(())
+    }
+    async fn set_speed(&self, speed: f32, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+        let clamped = speed.clamp(0.25, 2.0);
+        self.mpv
+            .cmd(json!(["set_property", "speed", clamped]))
+            .await?;
+        let _ = tx.send(CoreEvent::Resumed);
+        Ok(())
+    }
     async fn toggle_mute(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         self.mpv.cmd(json!(["cycle", "mute"])).await?;
         self.muted = !self.muted;
+        let _ = tx.send(CoreEvent::MuteChanged(self.muted));
+        Ok(())
+    }
+    async fn set_muted(
+        &mut self,
+        muted: bool,
+        tx: &mpsc::UnboundedSender<CoreEvent>,
+    ) -> Result<()> {
+        self.mpv.cmd(json!(["set_property", "mute", muted])).await?;
+        self.muted = muted;
         let _ = tx.send(CoreEvent::MuteChanged(self.muted));
         Ok(())
     }

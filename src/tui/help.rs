@@ -28,13 +28,18 @@ pub(super) fn draw_help(frame: &mut Frame, app: &App, pal: &Palette, area: Rect)
         }
         spans.extend(panel_item_line(item, pal).spans);
     }
+    let title = app
+        .ui_layout
+        .statusbar_title
+        .as_deref()
+        .unwrap_or(" STATUS ");
     let widget = Paragraph::new(Line::from(spans)).block(
         Block::default()
             .title(Span::styled(
-                " STATUS ",
+                title,
                 Style::default().fg(pal.get_color("dim")),
             ))
-            .borders(Borders::ALL)
+            .borders(block_borders(app))
             .border_style(Style::default().fg(pal.get_color("dim"))),
     );
     frame.render_widget(widget, area);
@@ -109,16 +114,27 @@ pub(super) fn draw_custom_sections(
                     .collect()
             })
             .unwrap_or_default();
+        let title = section.title.as_deref().unwrap_or(&section.id);
+        let border_color = section
+            .border
+            .as_deref()
+            .map(|name| pal.get_color(name))
+            .unwrap_or(anim);
+        let borders = if section.no_border.unwrap_or(false) || !app.ui_layout.show_borders {
+            Borders::NONE
+        } else {
+            Borders::ALL
+        };
         frame.render_widget(Clear, section_area);
         frame.render_widget(
             Paragraph::new(rows).block(
                 Block::default()
                     .title(Span::styled(
-                        format!(" {} ", section.id),
+                        format!(" {title} "),
                         Style::default().fg(anim).add_modifier(Modifier::BOLD),
                     ))
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(anim)),
+                    .borders(borders)
+                    .border_style(Style::default().fg(border_color)),
             ),
             section_area,
         );

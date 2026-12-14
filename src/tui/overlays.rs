@@ -145,7 +145,7 @@ pub(super) fn draw_overlays(frame: &mut Frame, app: &App, pal: &Palette, anim: C
         let area = centered_rect(54, 26, size);
         frame.render_widget(Clear, area);
         let text = format!(
-            "\n  Delete playlist \"{}\"?\n\n  y / Enter  →  confirm\n  n / Esc    →  cancel",
+            "\n  Delete playlist \"{}\"?\n\n  y / Enter  ->  confirm\n  n / Esc    ->  cancel",
             app.playlists.delete_name,
         );
         frame.render_widget(

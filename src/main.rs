@@ -1050,6 +1050,15 @@ fn plugin_dispatch_has_effect(dispatch: &PluginDispatch) -> bool {
         || dispatch.ui.set_selected_result.is_some()
         || dispatch.ui.set_selected_album_result.is_some()
         || dispatch.ui.set_selected_queue.is_some()
+        || dispatch.ui.set_volume.is_some()
+        || dispatch.ui.set_muted.is_some()
+        || dispatch.ui.set_repeat_mode.is_some()
+        || dispatch.ui.set_speed.is_some()
+        || dispatch.ui.set_position.is_some()
+        || dispatch.ui.clear_queue.is_some()
+        || dispatch.ui.shuffle_queue.is_some()
+        || dispatch.ui.play_queue_index.is_some()
+        || dispatch.ui.remove_queue_index.is_some()
         || layout_patch_has_effect(&dispatch.ui.layout)
 }
 fn layout_patch_has_effect(layout: &plugins::PluginUiLayoutPatch) -> bool {
@@ -1058,6 +1067,11 @@ fn layout_patch_has_effect(layout: &plugins::PluginUiLayoutPatch) -> bool {
         || layout.tab_bar_position.is_some()
         || layout.tabs_width.is_some()
         || layout.queue_position.is_some()
+        || layout.show_search_bar.is_some()
+        || layout.show_tabs.is_some()
+        || layout.show_now_playing.is_some()
+        || layout.show_borders.is_some()
+        || layout.visualizer_style.is_some()
         || !layout.hide_sections.is_empty()
         || !layout.show_sections.is_empty()
 }

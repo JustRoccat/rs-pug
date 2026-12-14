@@ -65,23 +65,46 @@ pub(super) fn draw_now_playing(
     ]);
     let playing = app.player_state == PlayerState::Playing;
     let spec_w = inner_w.saturating_sub(3);
-    let spectrum_rows = area.height.saturating_sub(4).max(1) as usize;
+    let inject_rows = if app.plugin_ui.allow_lua_ui_changes {
+        app.plugin_ui.inject.player_top.len() + app.plugin_ui.inject.player_bottom.len()
+    } else {
+        0
+    };
+    let spectrum_rows = area
+        .height
+        .saturating_sub(4 + inject_rows.min(6) as u16)
+        .max(1) as usize;
     let mut rows = vec![line1, line2];
+    if app.plugin_ui.allow_lua_ui_changes {
+        for item in &app.plugin_ui.inject.player_top {
+            rows.push(panel_item_line(item, pal));
+        }
+    }
     for line in crate::visualizer::render_rows(app, pal, spec_w, spectrum_rows) {
         let mut spec = vec![Span::styled("  ".to_string(), Style::default())];
         spec.extend(line.spans);
         rows.push(Line::from(spec));
     }
+    if app.plugin_ui.allow_lua_ui_changes {
+        for item in &app.plugin_ui.inject.player_bottom {
+            rows.push(panel_item_line(item, pal));
+        }
+    }
     let border_color = if playing { anim } else { pal.get_color("dim") };
+    let now_playing_title = app
+        .ui_layout
+        .now_playing_title
+        .as_deref()
+        .unwrap_or("   NOW PLAYING ");
     let widget = Paragraph::new(rows).block(
         Block::default()
             .title(Span::styled(
-                "   NOW PLAYING ",
+                now_playing_title,
                 Style::default()
                     .fg(border_color)
                     .add_modifier(Modifier::BOLD),
             ))
-            .borders(Borders::ALL)
+            .borders(block_borders(app))
             .border_style(Style::default().fg(border_color)),
     );
     frame.render_widget(widget, area);
@@ -113,10 +136,13 @@ pub(super) fn draw_progress(frame: &mut Frame, app: &App, pal: &Palette, anim: C
         .block(
             Block::default()
                 .title(Span::styled(
-                    " PROGRESS ",
+                    app.ui_layout
+                        .progress_title
+                        .as_deref()
+                        .unwrap_or(" PROGRESS "),
                     Style::default().fg(pal.get_color("muted")),
                 ))
-                .borders(Borders::ALL)
+                .borders(block_borders(app))
                 .border_style(Style::default().fg(pal.get_color("dim"))),
         )
         .gauge_style(Style::default().fg(gauge_color))

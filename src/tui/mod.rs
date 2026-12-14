@@ -96,40 +96,63 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .min(size.width.saturating_sub(20))
         .max(1)
         .min(size.width);
-    let (main_area, tab_area, vertical_tabs) = match tab_position {
-        "left" => {
-            let cols = Layout::horizontal([Constraint::Length(tabs_width), Constraint::Min(20)])
-                .split(size);
-            (cols[1], cols[0], true)
-        }
-        "right" => {
-            let cols = Layout::horizontal([Constraint::Min(20), Constraint::Length(tabs_width)])
-                .split(size);
-            (cols[0], cols[1], true)
-        }
-        "bottom" => {
-            let rows = Layout::vertical([Constraint::Min(8), Constraint::Length(3)]).split(size);
-            (rows[0], rows[1], false)
-        }
-        _ => {
-            let rows = Layout::vertical([Constraint::Length(3), Constraint::Min(8)]).split(size);
-            (rows[1], rows[0], false)
+    let show_tabs = app.ui_layout.show_tabs;
+    let (main_area, tab_area, vertical_tabs) = if !show_tabs {
+        (size, Rect::default(), false)
+    } else {
+        match tab_position {
+            "left" => {
+                let cols =
+                    Layout::horizontal([Constraint::Length(tabs_width), Constraint::Min(20)])
+                        .split(size);
+                (cols[1], cols[0], true)
+            }
+            "right" => {
+                let cols =
+                    Layout::horizontal([Constraint::Min(20), Constraint::Length(tabs_width)])
+                        .split(size);
+                (cols[0], cols[1], true)
+            }
+            "bottom" => {
+                let rows =
+                    Layout::vertical([Constraint::Min(8), Constraint::Length(3)]).split(size);
+                (rows[0], rows[1], false)
+            }
+            _ => {
+                let rows =
+                    Layout::vertical([Constraint::Length(3), Constraint::Min(8)]).split(size);
+                (rows[1], rows[0], false)
+            }
         }
     };
-    if vertical_tabs {
-        draw_tabs_vertical(frame, app, &pal, anim, tab_area);
-    } else {
-        draw_tabs(frame, app, &pal, anim, anim2, tab_area);
+    if show_tabs {
+        if vertical_tabs {
+            draw_tabs_vertical(frame, app, &pal, anim, tab_area);
+        } else {
+            draw_tabs(frame, app, &pal, anim, anim2, tab_area);
+        }
     }
     let above_height = custom_sections_height(app, "above_player");
     let below_height = custom_sections_height(app, "below_player");
+    let top_height = custom_sections_height(app, "top");
+    let bottom_height = custom_sections_height(app, "bottom");
+    let header_inject_height = inject_block_height(app, true);
+    let footer_inject_height = inject_block_height(app, false);
     let mut constraints = Vec::new();
-    constraints.push(Constraint::Length(3));
+    if top_height > 0 {
+        constraints.push(Constraint::Length(top_height));
+    }
+    if header_inject_height > 0 {
+        constraints.push(Constraint::Length(header_inject_height));
+    }
+    if app.ui_layout.show_search_bar {
+        constraints.push(Constraint::Length(3));
+    }
     if above_height > 0 {
         constraints.push(Constraint::Length(above_height));
     }
     constraints.push(Constraint::Min(8));
-    if app.ui_layout.visualizer_height > 0 {
+    if app.ui_layout.show_now_playing && app.ui_layout.visualizer_height > 0 {
         constraints.push(Constraint::Length(app.ui_layout.visualizer_height));
     }
     if below_height > 0 {
@@ -141,10 +164,34 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if has_status_content(app) {
         constraints.push(Constraint::Length(3));
     }
+    if bottom_height > 0 {
+        constraints.push(Constraint::Length(bottom_height));
+    }
+    if footer_inject_height > 0 {
+        constraints.push(Constraint::Length(footer_inject_height));
+    }
     let vertical = Layout::vertical(constraints).split(main_area);
     let mut row = 0;
-    draw_search(frame, app, &pal, vertical[row]);
-    row += 1;
+    if top_height > 0 {
+        draw_custom_sections(frame, app, &pal, anim, "top", vertical[row]);
+        row += 1;
+    }
+    if header_inject_height > 0 {
+        draw_inject_block(
+            frame,
+            app,
+            &pal,
+            anim,
+            " PLUGIN HEADER ",
+            &app.plugin_ui.inject.header_top,
+            vertical[row],
+        );
+        row += 1;
+    }
+    if app.ui_layout.show_search_bar {
+        draw_search(frame, app, &pal, vertical[row]);
+        row += 1;
+    }
     if above_height > 0 {
         draw_custom_sections(frame, app, &pal, anim, "above_player", vertical[row]);
         row += 1;
@@ -155,7 +202,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let content_area = vertical[row];
     row += 1;
     let mut now_playing_area = Rect::default();
-    if app.ui_layout.visualizer_height > 0 {
+    if app.ui_layout.show_now_playing && app.ui_layout.visualizer_height > 0 {
         draw_now_playing(frame, app, &pal, anim, vertical[row]);
         now_playing_area = vertical[row];
         row += 1;
@@ -170,6 +217,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if has_status_content(app) {
         draw_help(frame, app, &pal, vertical[row]);
+        row += 1;
+    }
+    if bottom_height > 0 && row < vertical.len() {
+        draw_custom_sections(frame, app, &pal, anim, "bottom", vertical[row]);
+        row += 1;
+    }
+    if footer_inject_height > 0 && row < vertical.len() {
+        draw_inject_block(
+            frame,
+            app,
+            &pal,
+            anim,
+            " PLUGIN FOOTER ",
+            &app.plugin_ui.inject.footer_bottom,
+            vertical[row],
+        );
     }
     draw_overlays(frame, app, &pal, anim, size);
     let header_area = Rect::new(
@@ -215,6 +278,50 @@ fn custom_sections_height(app: &App, position: &str) -> u16 {
         .max()
         .unwrap_or(0)
 }
+fn inject_block_height(app: &App, header: bool) -> u16 {
+    if !app.plugin_ui.allow_lua_ui_changes {
+        return 0;
+    }
+    let items = if header {
+        &app.plugin_ui.inject.header_top
+    } else {
+        &app.plugin_ui.inject.footer_bottom
+    };
+    if items.is_empty() {
+        return 0;
+    }
+    (items.len() as u16 + 2).clamp(3, 7)
+}
+fn draw_inject_block(
+    frame: &mut Frame,
+    app: &App,
+    pal: &Palette,
+    anim: Color,
+    title: &str,
+    items: &[PluginPanelItem],
+    area: Rect,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let rows: Vec<Line> = items
+        .iter()
+        .map(|item| panel_item_line(item, pal))
+        .collect();
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(rows).block(
+            Block::default()
+                .title(Span::styled(
+                    title,
+                    Style::default().fg(anim).add_modifier(Modifier::BOLD),
+                ))
+                .borders(block_borders(app))
+                .border_style(Style::default().fg(anim)),
+        ),
+        area,
+    );
+}
 fn tab_defs_and_active(app: &App) -> (Vec<(String, String)>, usize) {
     let mut defs: Vec<(String, String)> = app
         .main_tabs
@@ -246,6 +353,22 @@ fn tab_defs_and_active(app: &App) -> (Vec<(String, String)>, usize) {
     };
     (defs, active)
 }
+fn styled_span(
+    text: String,
+    fg: Option<&str>,
+    bg: Option<&str>,
+    bold: bool,
+    pal: &Palette,
+) -> Span<'static> {
+    let mut style = Style::default().fg(pal.get_color(fg.unwrap_or("text")));
+    if let Some(bg) = bg {
+        style = style.bg(pal.get_color(bg));
+    }
+    if bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    Span::styled(text, style)
+}
 fn panel_item_line(item: &PluginPanelItem, pal: &Palette) -> Line<'static> {
     match item {
         PluginPanelItem::Text { text } => Line::from(Span::styled(
@@ -255,6 +378,35 @@ fn panel_item_line(item: &PluginPanelItem, pal: &Palette) -> Line<'static> {
         PluginPanelItem::Info { text } => Line::from(Span::styled(
             text.clone(),
             Style::default().fg(pal.get_color("info")),
+        )),
+        PluginPanelItem::Warn { text } => Line::from(Span::styled(
+            text.clone(),
+            Style::default()
+                .fg(pal.get_color("warn"))
+                .add_modifier(Modifier::BOLD),
+        )),
+        PluginPanelItem::Error { text } => Line::from(Span::styled(
+            text.clone(),
+            Style::default()
+                .fg(pal.get_color("warn"))
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        )),
+        PluginPanelItem::Success { text } => Line::from(Span::styled(
+            text.clone(),
+            Style::default()
+                .fg(pal.get_color("ok"))
+                .add_modifier(Modifier::BOLD),
+        )),
+        PluginPanelItem::Muted { text } => Line::from(Span::styled(
+            text.clone(),
+            Style::default().fg(pal.get_color("muted")),
+        )),
+        PluginPanelItem::Styled { text, fg, bg, bold } => Line::from(styled_span(
+            text.clone(),
+            fg.as_deref(),
+            bg.as_deref(),
+            bold.unwrap_or(false),
+            pal,
         )),
         PluginPanelItem::Option { key, value } => Line::from(vec![
             Span::styled(
@@ -287,7 +439,7 @@ fn panel_item_line(item: &PluginPanelItem, pal: &Palette) -> Line<'static> {
                     .fg(pal.get_color("warn"))
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" → ", Style::default().fg(pal.get_color("dim"))),
+            Span::styled(" -> ", Style::default().fg(pal.get_color("dim"))),
             Span::styled(action.clone(), Style::default().fg(pal.get_color("text"))),
         ]),
         PluginPanelItem::Progress { label, percent } => {
@@ -307,6 +459,13 @@ fn panel_item_line(item: &PluginPanelItem, pal: &Palette) -> Line<'static> {
                 ),
             ])
         }
+    }
+}
+fn block_borders(app: &App) -> Borders {
+    if app.ui_layout.show_borders {
+        Borders::ALL
+    } else {
+        Borders::NONE
     }
 }
 fn plugin_panel_lines(panel: &crate::plugins::PluginPanel, pal: &Palette) -> Vec<Line<'static>> {
@@ -361,5 +520,89 @@ fn theme_label(theme: &Theme) -> String {
         Theme::Gruvbox => "gruvbox".to_string(),
         Theme::Mono => "mono".to_string(),
         Theme::Custom(name) => name.clone(),
+    }
+}
+
+#[cfg(test)]
+mod ui_custom_tests {
+    use super::*;
+    use crate::plugins::PluginPanelItem;
+
+    fn test_app() -> App {
+        let file = tempfile::NamedTempFile::new().expect("tempfile");
+        let db_path = file.path().to_path_buf();
+        std::mem::forget(file);
+        let storage = crate::storage::Storage::open_at(db_path).expect("open test db");
+        App::new(storage)
+    }
+
+    fn line_text(line: &Line) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn new_panel_items_render_their_text() {
+        let pal = crate::config::load_palette(&crate::config::Theme::Dark);
+        for (item, needle) in [
+            (
+                PluginPanelItem::Warn {
+                    text: "careful".to_owned(),
+                },
+                "careful",
+            ),
+            (
+                PluginPanelItem::Error {
+                    text: "boom".to_owned(),
+                },
+                "boom",
+            ),
+            (
+                PluginPanelItem::Success {
+                    text: "great".to_owned(),
+                },
+                "great",
+            ),
+            (
+                PluginPanelItem::Muted {
+                    text: "quiet".to_owned(),
+                },
+                "quiet",
+            ),
+            (
+                PluginPanelItem::Styled {
+                    text: "fancy".to_owned(),
+                    fg: Some("accent2".to_owned()),
+                    bg: None,
+                    bold: Some(true),
+                },
+                "fancy",
+            ),
+        ] {
+            assert!(line_text(&panel_item_line(&item, &pal)).contains(needle));
+        }
+    }
+
+    #[test]
+    fn styled_unknown_colors_fall_back_to_defaults() {
+        let pal = crate::config::load_palette(&crate::config::Theme::Dark);
+        let line = panel_item_line(
+            &PluginPanelItem::Styled {
+                text: "x".to_owned(),
+                fg: Some("nope".to_owned()),
+                bg: Some("nope".to_owned()),
+                bold: None,
+            },
+            &pal,
+        );
+        assert!(line_text(&line).contains('x'));
+    }
+
+    #[test]
+    fn block_borders_follow_layout_flag() {
+        let mut app = test_app();
+        app.ui_layout.show_borders = true;
+        assert_eq!(block_borders(&app), Borders::ALL);
+        app.ui_layout.show_borders = false;
+        assert_eq!(block_borders(&app), Borders::NONE);
     }
 }

@@ -185,7 +185,7 @@ fn draw_minimal_cover(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
     let body: Vec<Line> = if app.current_song.is_none() {
         placeholder_lines(pal, "Nothing playing", "", "")
     } else if app.cover_loading || app.cover_bitmap.is_some() {
-        placeholder_lines(pal, "Loading cover…", "", "")
+        placeholder_lines(pal, "Loading cover...", "", "")
     } else {
         placeholder_lines(pal, "no cover", "", "")
     };

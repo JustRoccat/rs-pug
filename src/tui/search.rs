@@ -77,7 +77,7 @@ pub(super) fn draw_search(frame: &mut Frame, app: &App, pal: &Palette, area: Rec
                     .fg(border_color)
                     .add_modifier(Modifier::BOLD),
             ))
-            .borders(Borders::ALL)
+            .borders(block_borders(app))
             .border_style(Style::default().fg(border_color)),
     );
     frame.render_widget(widget, area);

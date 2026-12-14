@@ -33,6 +33,207 @@ use crate::model::{App, MainTabKind, Song, Tab};
 struct LuaPlugin {
     name: String,
     lua: Lua,
+    meta: LuaPluginMeta,
+}
+#[derive(Debug, Clone, Default)]
+pub struct LuaPluginMeta {
+    pub name: Option<String>,
+    pub author: Option<String>,
+    pub version: Option<String>,
+    pub requires: Option<Vec<PluginDependency>>,
+    pub requires_invalid: Option<String>,
+}
+#[derive(Debug, Clone)]
+pub struct PluginDependency {
+    pub name: String,
+    pub req: Option<VersionReq>,
+}
+#[derive(Debug, Clone)]
+pub struct VersionReq {
+    pub op: VersionOp,
+    pub version: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionOp {
+    GreaterOrEqual,
+    LessOrEqual,
+    Greater,
+    Less,
+    Equal,
+}
+impl VersionOp {
+    fn label(self) -> &'static str {
+        match self {
+            VersionOp::GreaterOrEqual => ">=",
+            VersionOp::LessOrEqual => "<=",
+            VersionOp::Greater => ">",
+            VersionOp::Less => "<",
+            VersionOp::Equal => "=",
+        }
+    }
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            ">=" => Some(VersionOp::GreaterOrEqual),
+            "<=" => Some(VersionOp::LessOrEqual),
+            ">" => Some(VersionOp::Greater),
+            "<" => Some(VersionOp::Less),
+            "=" | "==" => Some(VersionOp::Equal),
+            _ => None,
+        }
+    }
+}
+fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut left_parts = left.split('.');
+    let mut right_parts = right.split('.');
+    loop {
+        match (left_parts.next(), right_parts.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(r)) => {
+                let order = cmp_part("0", r);
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(l), None) => {
+                let order = cmp_part(l, "0");
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(l), Some(r)) => {
+                let order = cmp_part(l, r);
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
+fn cmp_part(left: &str, right: &str) -> std::cmp::Ordering {
+    match (left.parse::<u64>(), right.parse::<u64>()) {
+        (Ok(l), Ok(r)) => l.cmp(&r),
+        _ => left.cmp(right),
+    }
+}
+fn satisfies(op: VersionOp, loaded: &str, wanted: &str) -> bool {
+    use std::cmp::Ordering;
+    match (op, compare_versions(loaded, wanted)) {
+        (VersionOp::GreaterOrEqual, Ordering::Less) => false,
+        (VersionOp::GreaterOrEqual, _) => true,
+        (VersionOp::LessOrEqual, Ordering::Greater) => false,
+        (VersionOp::LessOrEqual, _) => true,
+        (VersionOp::Greater, Ordering::Greater) => true,
+        (VersionOp::Greater, _) => false,
+        (VersionOp::Less, Ordering::Less) => true,
+        (VersionOp::Less, _) => false,
+        (VersionOp::Equal, Ordering::Equal) => true,
+        (VersionOp::Equal, _) => false,
+    }
+}
+fn parse_dependency(raw: &str) -> Option<PluginDependency> {
+    let mut parts = raw.split_whitespace();
+    let name = parts.next()?;
+    if name.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let dependency = match (parts.next(), parts.next(), parts.next()) {
+        (None, None, None) => PluginDependency {
+            name: name.to_owned(),
+            req: None,
+        },
+        (Some(version), None, None) => PluginDependency {
+            name: name.to_owned(),
+            req: Some(VersionReq {
+                op: VersionOp::Equal,
+                version: version.to_owned(),
+            }),
+        },
+        (Some(op), Some(version), None) => PluginDependency {
+            name: name.to_owned(),
+            req: Some(VersionReq {
+                op: VersionOp::parse(op)?,
+                version: version.to_owned(),
+            }),
+        },
+        _ => return None,
+    };
+    if dependency.name.is_empty() {
+        return None;
+    }
+    if dependency
+        .req
+        .as_ref()
+        .is_some_and(|req| req.version.is_empty())
+    {
+        return None;
+    }
+    Some(dependency)
+}
+fn parse_plugin_header(src: &str) -> LuaPluginMeta {
+    let mut meta = LuaPluginMeta::default();
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("#!") {
+            continue;
+        }
+        if !trimmed.starts_with("--") {
+            break;
+        }
+        let body = trimmed.trim_start_matches('-').trim();
+        let Some((key, value)) = body.split_once(':') else {
+            continue;
+        };
+        match key.trim().to_ascii_lowercase().as_str() {
+            "name" => {
+                let name = value.trim();
+                if !name.is_empty() {
+                    meta.name = Some(name.to_owned());
+                }
+            }
+            "author" => {
+                let author = value.trim();
+                if !author.is_empty() {
+                    meta.author = Some(author.to_owned());
+                }
+            }
+            "version" => {
+                let version = value.trim();
+                if !version.is_empty() {
+                    meta.version = Some(version.to_owned());
+                }
+            }
+            "requires" => {
+                let raw = value.trim();
+                if raw.is_empty() {
+                    continue;
+                }
+                if raw.eq_ignore_ascii_case("none") {
+                    meta.requires = Some(Vec::new());
+                    continue;
+                }
+                let mut deps = Vec::new();
+                for entry in raw.split(',') {
+                    let entry = entry.trim();
+                    if entry.is_empty() || entry.eq_ignore_ascii_case("none") {
+                        continue;
+                    }
+                    match parse_dependency(entry) {
+                        Some(dep) => deps.push(dep),
+                        None => {
+                            meta.requires_invalid = Some(entry.to_owned());
+                            break;
+                        }
+                    }
+                }
+                if meta.requires_invalid.is_none() {
+                    meta.requires = Some(deps);
+                }
+            }
+            _ => {}
+        }
+    }
+    meta
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginWarningLevel {
@@ -75,13 +276,30 @@ pub enum PluginCoreAction {
     Search { query: String },
     SearchAlbums { query: String },
     Seek { seconds: i32 },
+    SeekTo { position: f64 },
     TogglePause,
+    Pause,
+    Resume,
+    Stop,
     ToggleMute,
+    SetMuted { muted: bool },
     VolumeUp,
     VolumeDown,
     Next,
     Prev,
     SetVolume { value: u8 },
+    SetSpeed { speed: f32 },
+    SpeedUp,
+    SpeedDown,
+    SpeedReset,
+    CycleRepeat,
+    SetRepeat { mode: String },
+    ShuffleQueue,
+    ClearQueue,
+    RemoveQueue { index: usize },
+    PlayQueueIndex { index: usize },
+    Enqueue { song: Song },
+    EnqueueNext { song: Song },
     PlayUrl { url: String, title: Option<String> },
     RawMpv { command: JsonValue },
 }
@@ -97,6 +315,16 @@ pub struct PluginUiLayoutPatch {
     pub tabs_width: Option<u16>,
     #[serde(default)]
     pub queue_position: Option<String>,
+    #[serde(default)]
+    pub show_search_bar: Option<bool>,
+    #[serde(default)]
+    pub show_tabs: Option<bool>,
+    #[serde(default)]
+    pub show_now_playing: Option<bool>,
+    #[serde(default)]
+    pub show_borders: Option<bool>,
+    #[serde(default)]
+    pub visualizer_style: Option<String>,
     #[serde(default)]
     pub hide_sections: Vec<String>,
     #[serde(default)]
@@ -121,6 +349,24 @@ pub struct PluginUiPatch {
     #[serde(default)]
     pub set_selected_queue: Option<usize>,
     #[serde(default)]
+    pub set_volume: Option<u8>,
+    #[serde(default)]
+    pub set_muted: Option<bool>,
+    #[serde(default)]
+    pub set_repeat_mode: Option<String>,
+    #[serde(default)]
+    pub set_speed: Option<f32>,
+    #[serde(default)]
+    pub set_position: Option<f64>,
+    #[serde(default)]
+    pub clear_queue: Option<bool>,
+    #[serde(default)]
+    pub shuffle_queue: Option<bool>,
+    #[serde(default)]
+    pub play_queue_index: Option<usize>,
+    #[serde(default)]
+    pub remove_queue_index: Option<usize>,
+    #[serde(default)]
     pub layout: PluginUiLayoutPatch,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -143,18 +389,65 @@ pub struct PluginEvent {
     pub message: Option<String>,
     #[serde(default)]
     pub value: Option<f64>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub song: Option<Song>,
+    #[serde(default)]
+    pub position: Option<f64>,
+    #[serde(default)]
+    pub duration: Option<f64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum PluginPanelItem {
-    Text { text: String },
-    Info { text: String },
-    Option { key: String, value: String },
-    Stat { label: String, value: String },
+    Text {
+        text: String,
+    },
+    Info {
+        text: String,
+    },
+    Option {
+        key: String,
+        value: String,
+    },
+    Stat {
+        label: String,
+        value: String,
+    },
     Separator,
-    Header { text: String },
-    Keybind { key: String, action: String },
-    Progress { label: Option<String>, percent: f64 },
+    Header {
+        text: String,
+    },
+    Keybind {
+        key: String,
+        action: String,
+    },
+    Progress {
+        label: Option<String>,
+        percent: f64,
+    },
+    Warn {
+        text: String,
+    },
+    Error {
+        text: String,
+    },
+    Success {
+        text: String,
+    },
+    Muted {
+        text: String,
+    },
+    Styled {
+        text: String,
+        #[serde(default)]
+        fg: Option<String>,
+        #[serde(default)]
+        bg: Option<String>,
+        #[serde(default)]
+        bold: Option<bool>,
+    },
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -163,12 +456,26 @@ pub enum PluginPanelTarget {
     Results,
     Queue,
     Overlay,
+    Header,
+    Footer,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PluginPanel {
     pub title: String,
     #[serde(default)]
     pub target: Option<PluginPanelTarget>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub position: Option<String>,
+    #[serde(default)]
+    pub width: Option<u16>,
+    #[serde(default)]
+    pub height: Option<u16>,
+    #[serde(default)]
+    pub border: Option<String>,
+    #[serde(default)]
+    pub no_border: Option<bool>,
     #[serde(default)]
     pub lines: Vec<String>,
     #[serde(default)]
@@ -188,6 +495,10 @@ pub struct PluginUiLayoutState {
     pub tab_bar_position: String,
     pub tabs_width: u16,
     pub queue_position: String,
+    pub show_search_bar: bool,
+    pub show_tabs: bool,
+    pub show_now_playing: bool,
+    pub show_borders: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PluginUiConfig {
@@ -238,11 +549,29 @@ pub struct PluginLayoutConfig {
     #[serde(default)]
     pub show_keybind_hints: Option<bool>,
     #[serde(default)]
+    pub show_search_bar: Option<bool>,
+    #[serde(default)]
+    pub show_tabs: Option<bool>,
+    #[serde(default)]
+    pub show_now_playing: Option<bool>,
+    #[serde(default)]
+    pub show_borders: Option<bool>,
+    #[serde(default)]
     pub tab_bar_position: Option<String>,
     #[serde(default)]
     pub tabs_width: Option<u16>,
     #[serde(default)]
     pub queue_position: Option<String>,
+    #[serde(default)]
+    pub tabs_title: Option<String>,
+    #[serde(default)]
+    pub now_playing_title: Option<String>,
+    #[serde(default)]
+    pub progress_title: Option<String>,
+    #[serde(default)]
+    pub statusbar_title: Option<String>,
+    #[serde(default)]
+    pub visualizer_style: Option<String>,
     #[serde(default)]
     pub hide: Vec<String>,
     #[serde(default)]
@@ -262,6 +591,12 @@ pub struct PluginCustomSection {
     #[serde(default)]
     pub height: Option<u16>,
     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub border: Option<String>,
+    #[serde(default)]
+    pub no_border: Option<bool>,
+    #[serde(default)]
     pub content: Option<String>,
 }
 fn default_section_position() -> String {
@@ -279,9 +614,17 @@ pub struct PluginUiInject {
     pub queue_bottom: Vec<PluginPanelItem>,
     #[serde(default)]
     pub statusbar_extra: Vec<PluginPanelItem>,
+    #[serde(default)]
+    pub player_top: Vec<PluginPanelItem>,
+    #[serde(default)]
+    pub player_bottom: Vec<PluginPanelItem>,
+    #[serde(default)]
+    pub header_top: Vec<PluginPanelItem>,
+    #[serde(default)]
+    pub footer_bottom: Vec<PluginPanelItem>,
 }
 pub type PluginUiSections = std::collections::HashMap<String, Vec<PluginPanelItem>>;
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginUiState {
     pub active_tab: String,
     pub active_plugin_tab: Option<String>,
@@ -296,6 +639,30 @@ pub struct PluginUiState {
     pub search_query: String,
     pub album_search_query: String,
     pub queue_len: usize,
+    #[serde(default)]
+    pub current_song: Option<Song>,
+    #[serde(default)]
+    pub position: f64,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub speed: f32,
+    #[serde(default)]
+    pub focus: String,
+    #[serde(default)]
+    pub search_mode: bool,
+    #[serde(default)]
+    pub selected_result: usize,
+    #[serde(default)]
+    pub selected_album_result: usize,
+    #[serde(default)]
+    pub selected_queue: usize,
+    #[serde(default)]
+    pub theme: String,
+    #[serde(default)]
+    pub visualizer_style: String,
+    #[serde(default)]
+    pub minimal: bool,
 }
 impl PluginUiState {
     fn tab_id(tab: Tab) -> &'static str {
@@ -328,6 +695,10 @@ impl PluginUiState {
                 tab_bar_position: "top".to_owned(),
                 tabs_width: 22,
                 queue_position: "right".to_owned(),
+                show_search_bar: true,
+                show_tabs: true,
+                show_now_playing: true,
+                show_borders: true,
             },
             visible_sections: Vec::new(),
             player_state: "idle".to_owned(),
@@ -337,6 +708,18 @@ impl PluginUiState {
             search_query: String::new(),
             album_search_query: String::new(),
             queue_len: 0,
+            current_song: None,
+            position: 0.0,
+            duration: 0.0,
+            speed: 1.0,
+            focus: "results".to_owned(),
+            search_mode: false,
+            selected_result: 0,
+            selected_album_result: 0,
+            selected_queue: 0,
+            theme: "dark".to_owned(),
+            visualizer_style: "bars".to_owned(),
+            minimal: false,
         }
     }
     pub fn from_app(app: &App) -> Self {
@@ -365,6 +748,22 @@ impl PluginUiState {
             search_query: app.search.query.clone(),
             album_search_query: app.albums.search_query.clone(),
             queue_len: app.queue.len(),
+            current_song: app.current_song.clone(),
+            position: app.playback_pos,
+            duration: app.playback_duration,
+            speed: app.playback_speed,
+            focus: match app.focus {
+                crate::model::Focus::Search => "search".to_owned(),
+                crate::model::Focus::Results => "results".to_owned(),
+                crate::model::Focus::Queue => "queue".to_owned(),
+            },
+            search_mode: app.search_mode,
+            selected_result: app.search.selected_result,
+            selected_album_result: app.albums.selected_result,
+            selected_queue: app.selected_queue,
+            theme: crate::config::theme_to_str(&app.opt_theme),
+            visualizer_style: app.visualizer_style.clone(),
+            minimal: app.minimal,
         }
     }
 }
@@ -414,6 +813,66 @@ impl PluginManager {
             };
             let lua = Lua::new();
             let plugin_name = p.to_string_lossy().into_owned();
+            let meta = parse_plugin_header(&src);
+            let short_name = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("plugin")
+                .to_owned();
+            if meta.author.is_none() {
+                warnings.push_back(PluginWarning {
+                    level: PluginWarningLevel::Error,
+                    plugin: Some(short_name.clone()),
+                    hook: None,
+                    message:
+                        "missing plugin header: 'author' (top of file, e.g. '-- author: Name')"
+                            .to_owned(),
+                });
+                continue;
+            }
+            if meta.version.is_none() {
+                warnings.push_back(PluginWarning {
+                    level: PluginWarningLevel::Error,
+                    plugin: Some(short_name.clone()),
+                    hook: None,
+                    message:
+                        "missing plugin header: 'version' (top of file, e.g. '-- version: 1.0.0')"
+                            .to_owned(),
+                });
+                continue;
+            }
+            if meta.name.is_none() {
+                warnings.push_back(PluginWarning {
+                    level: PluginWarningLevel::Error,
+                    plugin: Some(short_name.clone()),
+                    hook: None,
+                    message: "missing plugin header: 'name' (top of file, e.g. '-- name: ticker')"
+                        .to_owned(),
+                });
+                continue;
+            }
+            if let Some(bad) = meta.requires_invalid.as_deref() {
+                warnings.push_back(PluginWarning {
+                    level: PluginWarningLevel::Error,
+                    plugin: Some(short_name.clone()),
+                    hook: None,
+                    message: format!(
+                        "invalid plugin header entry in 'requires': '{bad}' (e.g. '-- requires: ticker >= 1.2.0, clock')"
+                    ),
+                });
+                continue;
+            }
+            if meta.requires.is_none() {
+                warnings.push_back(PluginWarning {
+                    level: PluginWarningLevel::Error,
+                    plugin: Some(short_name.clone()),
+                    hook: None,
+                    message:
+                        "missing plugin header: 'requires' (top of file, e.g. '-- requires: none')"
+                            .to_owned(),
+                });
+                continue;
+            }
             let chunk = lua.load(&src).set_name(plugin_name.as_str());
             let value = match with_exec_timeout(&lua, || chunk.eval::<Value>()) {
                 Ok(value) => value,
@@ -463,13 +922,80 @@ impl PluginManager {
                 continue;
             }
             plugins.push(LuaPlugin {
-                name: p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("plugin")
-                    .to_owned(),
+                name: meta.name.clone().unwrap_or(short_name),
                 lua,
+                meta,
             });
+        }
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for plugin in &plugins {
+            *counts.entry(plugin.name.as_str()).or_default() += 1;
+        }
+        let mut rejected: Vec<String> = Vec::new();
+        for plugin in &plugins {
+            if counts[plugin.name.as_str()] > 1 && !rejected.contains(&plugin.name) {
+                warnings.push_back(PluginWarning {
+                    level: PluginWarningLevel::Error,
+                    plugin: Some(plugin.name.clone()),
+                    hook: None,
+                    message: format!("duplicate plugin name: '{}'", plugin.name),
+                });
+                rejected.push(plugin.name.clone());
+            }
+        }
+        let loaded: std::collections::HashMap<&str, &str> = plugins
+            .iter()
+            .filter(|plugin| !rejected.contains(&plugin.name))
+            .map(|plugin| {
+                (
+                    plugin.name.as_str(),
+                    plugin.meta.version.as_deref().unwrap_or("0"),
+                )
+            })
+            .collect();
+        for plugin in &plugins {
+            if rejected.contains(&plugin.name) {
+                continue;
+            }
+            if let Some(deps) = plugin.meta.requires.as_ref() {
+                for dep in deps {
+                    match loaded.get(dep.name.as_str()) {
+                        None => {
+                            warnings.push_back(PluginWarning {
+                                level: PluginWarningLevel::Error,
+                                plugin: Some(plugin.name.clone()),
+                                hook: None,
+                                message: format!("requires unknown plugin: '{}'", dep.name),
+                            });
+                            rejected.push(plugin.name.clone());
+                            break;
+                        }
+                        Some(loaded_version) => {
+                            if let Some(req) = dep.req.as_ref()
+                                && !satisfies(req.op, loaded_version, &req.version)
+                            {
+                                warnings.push_back(PluginWarning {
+                                    level: PluginWarningLevel::Error,
+                                    plugin: Some(plugin.name.clone()),
+                                    hook: None,
+                                    message: format!(
+                                        "requires {} {} {} but loaded {}",
+                                        dep.name,
+                                        req.op.label(),
+                                        req.version,
+                                        loaded_version
+                                    ),
+                                });
+                                rejected.push(plugin.name.clone());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !rejected.is_empty() {
+            plugins.retain(|plugin| !rejected.contains(&plugin.name));
         }
         log::debug!(
             "plugin load: {} loaded, {} warnings from {configured_dir}",
@@ -502,6 +1028,13 @@ impl PluginManager {
     #[allow(dead_code)]
     pub fn plugin_count(&self) -> usize {
         self.plugins.len()
+    }
+    #[cfg(test)]
+    pub fn plugin_metas(&self) -> Vec<(String, LuaPluginMeta)> {
+        self.plugins
+            .iter()
+            .map(|plugin| (plugin.name.clone(), plugin.meta.clone()))
+            .collect()
     }
     pub fn drain_warnings(&self) -> Vec<PluginWarning> {
         let Ok(mut warnings) = self.warnings.lock() else {
@@ -802,6 +1335,10 @@ impl PluginManager {
                     inject.queue_top.extend(plugin_inject.queue_top);
                     inject.queue_bottom.extend(plugin_inject.queue_bottom);
                     inject.statusbar_extra.extend(plugin_inject.statusbar_extra);
+                    inject.player_top.extend(plugin_inject.player_top);
+                    inject.player_bottom.extend(plugin_inject.player_bottom);
+                    inject.header_top.extend(plugin_inject.header_top);
+                    inject.footer_bottom.extend(plugin_inject.footer_bottom);
                 }
                 Err(err) => self.warn(
                     PluginWarningLevel::Error,
@@ -1022,6 +1559,22 @@ impl PluginManager {
             .ui
             .set_selected_queue
             .or(dispatch.ui.set_selected_queue);
+        merged.ui.set_volume = merged.ui.set_volume.or(dispatch.ui.set_volume);
+        merged.ui.set_muted = merged.ui.set_muted.or(dispatch.ui.set_muted);
+        merged.ui.set_repeat_mode = merged
+            .ui
+            .set_repeat_mode
+            .take()
+            .or(dispatch.ui.set_repeat_mode);
+        merged.ui.set_speed = merged.ui.set_speed.or(dispatch.ui.set_speed);
+        merged.ui.set_position = merged.ui.set_position.or(dispatch.ui.set_position);
+        merged.ui.clear_queue = merged.ui.clear_queue.or(dispatch.ui.clear_queue);
+        merged.ui.shuffle_queue = merged.ui.shuffle_queue.or(dispatch.ui.shuffle_queue);
+        merged.ui.play_queue_index = merged.ui.play_queue_index.or(dispatch.ui.play_queue_index);
+        merged.ui.remove_queue_index = merged
+            .ui
+            .remove_queue_index
+            .or(dispatch.ui.remove_queue_index);
         if self.allow_lua_ui_changes {
             merge_ui_layout_patch(&mut merged.ui.layout, dispatch.ui.layout);
         }
@@ -1143,6 +1696,18 @@ fn merge_layout_config(target: &mut PluginLayoutConfig, source: PluginLayoutConf
     if source.show_keybind_hints.is_some() {
         target.show_keybind_hints = source.show_keybind_hints;
     }
+    if source.show_search_bar.is_some() {
+        target.show_search_bar = source.show_search_bar;
+    }
+    if source.show_tabs.is_some() {
+        target.show_tabs = source.show_tabs;
+    }
+    if source.show_now_playing.is_some() {
+        target.show_now_playing = source.show_now_playing;
+    }
+    if source.show_borders.is_some() {
+        target.show_borders = source.show_borders;
+    }
     if source.tab_bar_position.is_some() {
         target.tab_bar_position = source.tab_bar_position;
     }
@@ -1151,6 +1716,21 @@ fn merge_layout_config(target: &mut PluginLayoutConfig, source: PluginLayoutConf
     }
     if source.queue_position.is_some() {
         target.queue_position = source.queue_position;
+    }
+    if source.tabs_title.is_some() {
+        target.tabs_title = source.tabs_title;
+    }
+    if source.now_playing_title.is_some() {
+        target.now_playing_title = source.now_playing_title;
+    }
+    if source.progress_title.is_some() {
+        target.progress_title = source.progress_title;
+    }
+    if source.statusbar_title.is_some() {
+        target.statusbar_title = source.statusbar_title;
+    }
+    if source.visualizer_style.is_some() {
+        target.visualizer_style = source.visualizer_style;
     }
     target.hide.extend(source.hide);
     target.custom_sections.extend(source.custom_sections);
@@ -1173,6 +1753,21 @@ fn merge_ui_layout_patch(target: &mut PluginUiLayoutPatch, source: PluginUiLayou
     if source.queue_position.is_some() {
         target.queue_position = source.queue_position;
     }
+    if source.show_search_bar.is_some() {
+        target.show_search_bar = source.show_search_bar;
+    }
+    if source.show_tabs.is_some() {
+        target.show_tabs = source.show_tabs;
+    }
+    if source.show_now_playing.is_some() {
+        target.show_now_playing = source.show_now_playing;
+    }
+    if source.show_borders.is_some() {
+        target.show_borders = source.show_borders;
+    }
+    if source.visualizer_style.is_some() {
+        target.visualizer_style = source.visualizer_style;
+    }
     target.hide_sections.extend(source.hide_sections);
     target.show_sections.extend(source.show_sections);
 }
@@ -1181,13 +1776,17 @@ fn merge_ui_layout_patch(target: &mut PluginUiLayoutPatch, source: PluginUiLayou
 mod tests {
     use super::*;
     use std::fs;
+    fn test_header(name: &str) -> String {
+        format!("-- author: tests\n-- version: 1.0.0\n-- name: {name}\n-- requires: none\n")
+    }
     #[test]
     fn collects_ui_panels_from_lua_hook() {
         let dir = tempfile::tempdir().expect("tempdir");
         let plugin_path = dir.path().join("panel.lua");
         fs::write(
             &plugin_path,
-            r#"
+            test_header("panel")
+                + r#"
 plugin = {}
 function plugin.on_ui_panels(state)
   return {
@@ -1220,7 +1819,8 @@ return plugin
         let plugin_path = dir.path().join("ui.lua");
         fs::write(
             &plugin_path,
-            r#"
+            test_header("ui")
+                + r#"
 plugin = {}
 function plugin.on_ui_config(state)
   return { layout = { queue_width_percent = 25 } }
@@ -1248,7 +1848,8 @@ return plugin
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
             dir.path().join("layout_key.lua"),
-            r#"
+            test_header("layout_key")
+                + r#"
 plugin = {}
 function plugin.on_key(key, state)
   if key == "char:Z" then
@@ -1285,7 +1886,8 @@ return plugin
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
             dir.path().join("layout.lua"),
-            r#"
+            test_header("layout")
+                + r#"
 plugin = {}
 function plugin.on_ui_update(state)
   if state.active_tab == "discover" then
@@ -1311,7 +1913,8 @@ return plugin
         let plugin_path = dir.path().join("ui.lua");
         fs::write(
             &plugin_path,
-            r#"
+            test_header("ui")
+                + r#"
 plugin = {}
 function plugin.on_ui_config(state)
   return {
@@ -1352,13 +1955,13 @@ return plugin
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
             dir.path().join("broken.lua"),
-            "plugin = { }
-function nope",
+            test_header("broken") + "plugin = { }\nfunction nope",
         )
         .expect("write plugin");
         fs::write(
             dir.path().join("bad_hook.lua"),
-            r#"
+            test_header("bad_hook")
+                + r#"
 plugin = {}
 function plugin.on_ui_config(state)
   error("bad config")
@@ -1388,7 +1991,8 @@ return plugin
         let plugin_path = dir.path().join("panel.lua");
         fs::write(
             &plugin_path,
-            r#"
+            test_header("panel")
+                + r#"
 plugin = {}
 function plugin.on_ui_panels(state)
   return {
@@ -1408,8 +2012,11 @@ return plugin
     #[test]
     fn reload_swap_moves_plugins_and_records_warning() {
         let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(dir.path().join("panel.lua"), "plugin = {}\nreturn plugin\n")
-            .expect("write plugin");
+        fs::write(
+            dir.path().join("panel.lua"),
+            test_header("panel") + "plugin = {}\nreturn plugin\n",
+        )
+        .expect("write plugin");
         let next = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
         assert_eq!(next.plugin_count(), 1);
         let other = tempfile::tempdir().expect("tempdir");
@@ -1423,5 +2030,677 @@ return plugin
                 .iter()
                 .any(|warning| warning.message.contains("hot-reloaded"))
         );
+    }
+    #[test]
+    fn key_dispatch_deserializes_player_actions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("player.lua"),
+            test_header("player") + r#"
+plugin = {}
+function plugin.on_key(key, state)
+  if key == "char:P" then
+    return {
+      consume = true,
+      core_actions = {
+        { type = "pause" },
+        { type = "seek_to", position = 42.5 },
+        { type = "set_speed", speed = 1.5 },
+        { type = "set_repeat", mode = "one" },
+        { type = "enqueue", song = { id = "x", title = "X", webpage_url = "https://example.com/x" } },
+        { type = "play_queue_index", index = 0 },
+      },
+      ui = {
+        set_volume = 33,
+        set_muted = true,
+        set_repeat_mode = "all",
+        set_speed = 1.25,
+        set_position = 10.0,
+        clear_queue = false,
+        shuffle_queue = true,
+        play_queue_index = 1,
+      },
+    }
+  end
+end
+return plugin
+"#,
+        )
+        .expect("write plugin");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        let state = PluginUiState::from_runtime(Tab::Discover);
+        let dispatch = manager.dispatch_key("char:P", &state);
+        assert!(dispatch.consume);
+        assert_eq!(dispatch.core_actions.len(), 6);
+        assert!(matches!(dispatch.core_actions[0], PluginCoreAction::Pause));
+        assert!(matches!(
+            dispatch.core_actions[1],
+            PluginCoreAction::SeekTo { .. }
+        ));
+        assert_eq!(dispatch.ui.set_volume, Some(33));
+        assert_eq!(dispatch.ui.set_muted, Some(true));
+        assert_eq!(dispatch.ui.set_repeat_mode.as_deref(), Some("all"));
+        assert_eq!(dispatch.ui.set_speed, Some(1.25));
+        assert_eq!(dispatch.ui.set_position, Some(10.0));
+        assert_eq!(dispatch.ui.shuffle_queue, Some(true));
+        assert_eq!(dispatch.ui.play_queue_index, Some(1));
+    }
+    #[test]
+    fn ui_state_exposes_player_position() {
+        let state = PluginUiState::from_runtime(Tab::Discover);
+        assert_eq!(state.speed, 1.0);
+        assert_eq!(state.focus, "results");
+        assert!(!state.search_mode);
+    }
+    #[test]
+    fn ui_customization_deserializes_new_items_and_layout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("ui_custom.lua"),
+            test_header("ui_custom")
+                + r#"
+plugin = {}
+function plugin.on_ui_config(state)
+  return {
+    layout = {
+      show_search_bar = false,
+      show_tabs = false,
+      show_now_playing = true,
+      show_borders = false,
+      tabs_title = "MUSIC",
+      now_playing_title = "NP",
+      progress_title = "PROG",
+      statusbar_title = "STAT",
+      visualizer_style = "wave",
+      hide = { "search_bar", "borders" },
+      custom_sections = {
+        { id = "topbar", position = "top", height = 2, title = "Top", border = "info" },
+        { id = "bottombar", position = "bottom", height = 1, no_border = true },
+      },
+    },
+  }
+end
+function plugin.on_ui_panels(state)
+  return {
+    {
+      title = "Custom",
+      target = "header",
+      subtitle = "sub",
+      position = "top_left",
+      width = 30,
+      height = 5,
+      border = "warn",
+      items = {
+        { type = "warn", text = "careful" },
+        { type = "error", text = "boom" },
+        { type = "success", text = "ok" },
+        { type = "muted", text = "quiet" },
+        { type = "styled", text = "fancy", fg = "accent2", bg = "dim", bold = true },
+      },
+    },
+    { title = "Foot", target = "footer", items = { { type = "text", text = "end" } } },
+  }
+end
+function plugin.on_ui_inject(state)
+  return {
+    player_top = { { type = "styled", text = "hi", fg = "ok" } },
+    player_bottom = { { type = "muted", text = "bye" } },
+    header_top = { { type = "text", text = "header" } },
+    footer_bottom = { { type = "text", text = "footer" } },
+  }
+end
+return plugin
+"#,
+        )
+        .expect("write plugin");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), true);
+        let state = PluginUiState::from_runtime(Tab::Discover);
+        let config = manager.collect_ui_config(&state);
+        assert_eq!(config.layout.show_search_bar, Some(false));
+        assert_eq!(config.layout.show_tabs, Some(false));
+        assert_eq!(config.layout.show_borders, Some(false));
+        assert_eq!(config.layout.tabs_title.as_deref(), Some("MUSIC"));
+        assert_eq!(config.layout.visualizer_style.as_deref(), Some("wave"));
+        assert_eq!(config.layout.custom_sections.len(), 2);
+        assert_eq!(config.layout.custom_sections[0].position, "top");
+        assert_eq!(
+            config.layout.custom_sections[0].title.as_deref(),
+            Some("Top")
+        );
+        let panels = manager.collect_ui_panels(&state);
+        assert_eq!(panels.len(), 2);
+        assert!(matches!(panels[0].target, Some(PluginPanelTarget::Header)));
+        assert_eq!(panels[0].subtitle.as_deref(), Some("sub"));
+        assert_eq!(panels[0].width, Some(30));
+        assert!(matches!(panels[0].items[0], PluginPanelItem::Warn { .. }));
+        assert!(matches!(panels[0].items[4], PluginPanelItem::Styled { .. }));
+        let inject = manager.collect_ui_inject(&state);
+        assert_eq!(inject.player_top.len(), 1);
+        assert_eq!(inject.footer_bottom.len(), 1);
+    }
+    #[test]
+    fn player_core_actions_deserialize_with_payloads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("actions.lua"),
+            test_header("actions") + r#"
+plugin = {}
+function plugin.on_key(key, state)
+  return {
+    core_actions = {
+      { type = "seek_to", position = 12.5 },
+      { type = "pause" },
+      { type = "resume" },
+      { type = "stop" },
+      { type = "set_muted", muted = true },
+      { type = "set_speed", speed = 1.75 },
+      { type = "speed_up" },
+      { type = "speed_down" },
+      { type = "speed_reset" },
+      { type = "cycle_repeat" },
+      { type = "set_repeat", mode = "One" },
+      { type = "shuffle_queue" },
+      { type = "clear_queue" },
+      { type = "remove_queue", index = 2 },
+      { type = "play_queue_index", index = 0 },
+      { type = "enqueue", song = { id = "a", title = "A", webpage_url = "https://example.com/a" } },
+      { type = "enqueue_next", song = { id = "b", title = "B", webpage_url = "https://example.com/b" } },
+    },
+  }
+end
+return plugin
+"#,
+        )
+        .expect("write plugin");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        let dispatch = manager.dispatch_key("char:x", &PluginUiState::from_runtime(Tab::Discover));
+        assert_eq!(dispatch.core_actions.len(), 17);
+        assert!(matches!(
+            dispatch.core_actions[0],
+            PluginCoreAction::SeekTo { .. }
+        ));
+        if let PluginCoreAction::SeekTo { position } = dispatch.core_actions[0] {
+            assert!((position - 12.5).abs() < f64::EPSILON);
+        }
+        assert!(matches!(dispatch.core_actions[1], PluginCoreAction::Pause));
+        assert!(matches!(dispatch.core_actions[2], PluginCoreAction::Resume));
+        assert!(matches!(dispatch.core_actions[3], PluginCoreAction::Stop));
+        assert!(matches!(
+            dispatch.core_actions[4],
+            PluginCoreAction::SetMuted { muted: true }
+        ));
+        if let PluginCoreAction::SetSpeed { speed } = dispatch.core_actions[5] {
+            assert!((speed - 1.75).abs() < f32::EPSILON);
+        } else {
+            panic!("expected SetSpeed");
+        }
+        assert!(matches!(
+            dispatch.core_actions[6],
+            PluginCoreAction::SpeedUp
+        ));
+        assert!(matches!(
+            dispatch.core_actions[7],
+            PluginCoreAction::SpeedDown
+        ));
+        assert!(matches!(
+            dispatch.core_actions[8],
+            PluginCoreAction::SpeedReset
+        ));
+        assert!(matches!(
+            dispatch.core_actions[9],
+            PluginCoreAction::CycleRepeat
+        ));
+        if let PluginCoreAction::SetRepeat { mode } = &dispatch.core_actions[10] {
+            assert_eq!(mode, "One");
+        } else {
+            panic!("expected SetRepeat");
+        }
+        assert!(matches!(
+            dispatch.core_actions[11],
+            PluginCoreAction::ShuffleQueue
+        ));
+        assert!(matches!(
+            dispatch.core_actions[12],
+            PluginCoreAction::ClearQueue
+        ));
+        assert!(matches!(
+            dispatch.core_actions[13],
+            PluginCoreAction::RemoveQueue { index: 2 }
+        ));
+        assert!(matches!(
+            dispatch.core_actions[14],
+            PluginCoreAction::PlayQueueIndex { index: 0 }
+        ));
+        if let PluginCoreAction::Enqueue { song } = &dispatch.core_actions[15] {
+            assert_eq!(song.id, "a");
+        } else {
+            panic!("expected Enqueue");
+        }
+        if let PluginCoreAction::EnqueueNext { song } = &dispatch.core_actions[16] {
+            assert_eq!(song.id, "b");
+        } else {
+            panic!("expected EnqueueNext");
+        }
+    }
+    #[test]
+    fn invalid_core_action_shape_is_rejected_without_panic() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("bad.lua"),
+            test_header("bad")
+                + r#"
+plugin = {}
+function plugin.on_key(key, state)
+  return { core_actions = { { type = "seek_to" } } }
+end
+return plugin
+"#,
+        )
+        .expect("write plugin");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        let dispatch = manager.dispatch_key("char:x", &PluginUiState::from_runtime(Tab::Discover));
+        assert!(dispatch.core_actions.is_empty());
+        assert!(
+            manager
+                .drain_warnings()
+                .iter()
+                .any(|w| w.message.contains("invalid dispatch return"))
+        );
+    }
+    #[test]
+    fn layout_patch_new_flags_deserialize_and_merge() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("patch.lua"),
+            test_header("patch")
+                + r#"
+plugin = {}
+function plugin.on_key(key, state)
+  return { ui = { layout = { show_tabs = false, visualizer_style = "wave" } } }
+end
+return plugin
+"#,
+        )
+        .expect("write patch");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), true);
+        let dispatch = manager.dispatch_key("char:x", &PluginUiState::from_runtime(Tab::Discover));
+        assert_eq!(dispatch.ui.layout.show_tabs, Some(false));
+        assert_eq!(dispatch.ui.layout.visualizer_style.as_deref(), Some("wave"));
+        let mut target = PluginUiLayoutPatch {
+            show_tabs: Some(false),
+            visualizer_style: Some("bars".to_owned()),
+            ..Default::default()
+        };
+        merge_ui_layout_patch(
+            &mut target,
+            PluginUiLayoutPatch {
+                show_tabs: Some(true),
+                visualizer_style: Some("wave".to_owned()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(target.show_tabs, Some(true));
+        assert_eq!(target.visualizer_style.as_deref(), Some("wave"));
+    }
+    #[test]
+    fn inject_new_lists_concatenate_across_plugins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("a.lua"),
+            test_header("a")
+                + r#"
+plugin = {}
+function plugin.on_ui_inject(state)
+  return {
+    player_top = { { type = "text", text = "a-top" } },
+    header_top = { { type = "text", text = "a-header" } },
+  }
+end
+return plugin
+"#,
+        )
+        .expect("write a");
+        fs::write(
+            dir.path().join("b.lua"),
+            test_header("b")
+                + r#"
+plugin = {}
+function plugin.on_ui_inject(state)
+  return {
+    player_top = { { type = "text", text = "b-top" } },
+    player_bottom = { { type = "text", text = "b-bottom" } },
+    header_top = { { type = "text", text = "b-header" } },
+    footer_bottom = { { type = "text", text = "b-footer" } },
+  }
+end
+return plugin
+"#,
+        )
+        .expect("write b");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), true);
+        let inject = manager.collect_ui_inject(&PluginUiState::from_runtime(Tab::Discover));
+        assert_eq!(inject.player_top.len(), 2);
+        assert_eq!(inject.player_bottom.len(), 1);
+        assert_eq!(inject.header_top.len(), 2);
+        assert_eq!(inject.footer_bottom.len(), 1);
+    }
+    #[test]
+    fn panel_targets_and_styled_defaults_deserialize() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("panels.lua"),
+            test_header("panels")
+                + r#"
+plugin = {}
+function plugin.on_ui_panels(state)
+  return {
+    { title = "H", target = "header", items = {} },
+    { title = "F", target = "footer", items = {} },
+    { title = "Legacy", items = { { type = "styled", text = "x" } } },
+  }
+end
+return plugin
+"#,
+        )
+        .expect("write plugin");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        let panels = manager.collect_ui_panels(&PluginUiState::from_runtime(Tab::Discover));
+        assert_eq!(panels.len(), 3);
+        assert!(matches!(panels[0].target, Some(PluginPanelTarget::Header)));
+        assert!(matches!(panels[1].target, Some(PluginPanelTarget::Footer)));
+        assert!(panels[2].target.is_none());
+        if let PluginPanelItem::Styled { fg, bg, bold, .. } = &panels[2].items[0] {
+            assert!(fg.is_none());
+            assert!(bg.is_none());
+            assert!(bold.is_none());
+        } else {
+            panic!("expected Styled with defaults");
+        }
+    }
+    #[test]
+    fn ui_state_from_app_reflects_player_and_theme() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::storage::Storage::open_at(dir.path().join("pug.db")).unwrap();
+        let mut app = crate::model::App::new(storage);
+        app.current_song = Some(crate::model::Song {
+            id: "s1".to_owned(),
+            title: "Song".to_owned(),
+            webpage_url: "https://example.com/s1".to_owned(),
+            uploader: None,
+            duration: Some(99.0),
+            origin: None,
+        });
+        app.playback_pos = 11.0;
+        app.playback_duration = 99.0;
+        app.playback_speed = 1.5;
+        app.focus = crate::model::Focus::Queue;
+        app.search_mode = true;
+        app.minimal = true;
+        app.visualizer_style = "wave".to_owned();
+        app.ui_layout.show_tabs = false;
+        let state = PluginUiState::from_app(&app);
+        assert_eq!(state.current_song.as_ref().unwrap().id, "s1");
+        assert!((state.position - 11.0).abs() < f64::EPSILON);
+        assert!((state.duration - 99.0).abs() < f64::EPSILON);
+        assert!((state.speed - 1.5).abs() < f32::EPSILON);
+        assert_eq!(state.focus, "queue");
+        assert!(state.search_mode);
+        assert!(state.minimal);
+        assert_eq!(state.visualizer_style, "wave");
+        assert_eq!(state.theme, "dark");
+        assert!(!state.current_layout.show_tabs);
+    }
+    #[test]
+    fn plugin_header_parses_author_version_and_deps() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("main.lua"),
+            "-- author: Jane\n-- version: 2.3.4\n-- name: main\n-- requires: helper, other\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write main");
+        for name in ["helper", "other"] {
+            fs::write(
+                dir.path().join(format!("{name}.lua")),
+                test_header(name) + "plugin = {}\nreturn plugin\n",
+            )
+            .expect("write dep");
+        }
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 3);
+        assert!(
+            manager.drain_warnings().is_empty(),
+            "valid headers and satisfied deps warn nothing"
+        );
+        let metas = manager.plugin_metas();
+        let (_, main) = metas.iter().find(|(name, _)| name == "main").unwrap();
+        assert_eq!(main.author.as_deref(), Some("Jane"));
+        assert_eq!(main.version.as_deref(), Some("2.3.4"));
+        let deps: Vec<&str> = main
+            .requires
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|dep| dep.name.as_str())
+            .collect();
+        assert_eq!(deps, vec!["helper", "other"]);
+    }
+    #[test]
+    fn plugin_header_requires_none_means_standalone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("solo.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: solo\n-- requires: NONE\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write solo");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 1);
+        let (_, meta) = &manager.plugin_metas()[0];
+        assert!(meta.requires.as_ref().unwrap().is_empty());
+        assert!(manager.drain_warnings().is_empty());
+    }
+    #[test]
+    fn plugin_header_unknown_keys_are_ignored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("keys.lua"),
+            "-- author: Jan\n-- version: 0.1\n-- name: keys\n-- requires: none\n-- license: MIT\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write keys");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 1);
+        let (_, meta) = &manager.plugin_metas()[0];
+        assert_eq!(meta.name.as_deref(), Some("keys"));
+        assert!(manager.drain_warnings().is_empty());
+    }
+    #[test]
+    fn plugin_header_missing_fields_reject() {
+        for (name, src) in [
+            (
+                "no_author.lua",
+                "-- version: 1.0.0\n-- name: no_author\n-- requires: none\nplugin = {}\nreturn plugin\n",
+            ),
+            (
+                "no_version.lua",
+                "-- author: Jane\n-- name: no_version\n-- requires: none\nplugin = {}\nreturn plugin\n",
+            ),
+            (
+                "no_name.lua",
+                "-- author: Jane\n-- version: 1.0.0\n-- requires: none\nplugin = {}\nreturn plugin\n",
+            ),
+            (
+                "no_requires.lua",
+                "-- author: Jane\n-- version: 1.0.0\n-- name: no_requires\nplugin = {}\nreturn plugin\n",
+            ),
+            ("empty.lua", "plugin = {}\nreturn plugin\n"),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            fs::write(dir.path().join(name), src).expect("write plugin");
+            let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+            assert_eq!(manager.plugin_count(), 0, "{name} loads without its header");
+            let warnings = manager.drain_warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.message.contains("missing plugin header")),
+                "{name} warns about the header"
+            );
+        }
+    }
+    #[test]
+    fn plugin_header_unknown_dependency_rejects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("app.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: app\n-- requires: ghost\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write app");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 0);
+        assert!(
+            manager
+                .drain_warnings()
+                .iter()
+                .any(|w| w.message.contains("requires unknown plugin: 'ghost'"))
+        );
+    }
+    #[test]
+    fn plugin_header_below_code_is_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("late.lua"),
+            "plugin = {}\n-- author: Jane\n-- version: 1.0.0\n-- name: late\n-- requires: none\nreturn plugin\n",
+        )
+        .expect("write late");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(
+            manager.plugin_count(),
+            0,
+            "header must sit at the top of the file"
+        );
+        assert!(
+            manager
+                .drain_warnings()
+                .iter()
+                .any(|w| w.message.contains("missing plugin header"))
+        );
+    }
+    #[test]
+    fn plugin_name_is_identity_not_filename() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("weird_filename.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: ticker\n-- requires: none\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write ticker");
+        fs::write(
+            dir.path().join("consumer.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: consumer\n-- requires: ticker\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write consumer");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 2);
+        assert!(manager.drain_warnings().is_empty());
+        let names: Vec<String> = manager
+            .plugin_metas()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(names.contains(&"ticker".to_owned()));
+        assert!(names.contains(&"consumer".to_owned()));
+    }
+    #[test]
+    fn plugin_requires_filename_when_name_differs_rejects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("weird_filename.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: ticker\n-- requires: none\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write ticker");
+        fs::write(
+            dir.path().join("consumer.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: consumer\n-- requires: weird_filename\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write consumer");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 1);
+        assert!(manager.drain_warnings().iter().any(|w| {
+            w.message
+                .contains("requires unknown plugin: 'weird_filename'")
+        }));
+    }
+    #[test]
+    fn plugin_requires_version_must_satisfy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("lib.lua"),
+            "-- author: Jane\n-- version: 1.5.0\n-- name: lib\n-- requires: none\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write lib");
+        fs::write(
+            dir.path().join("ok.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: ok\n-- requires: lib >= 1.2.0\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write ok");
+        fs::write(
+            dir.path().join("old.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: old\n-- requires: lib >= 2.0.0\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write old");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 2);
+        assert!(
+            manager
+                .drain_warnings()
+                .iter()
+                .any(|w| w.message.contains("requires lib >= 2.0.0 but loaded 1.5.0"))
+        );
+    }
+    #[test]
+    fn plugin_duplicate_names_reject_all() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for file in ["one.lua", "two.lua"] {
+            fs::write(
+                dir.path().join(file),
+                "-- author: Jane\n-- version: 1.0.0\n-- name: same\n-- requires: none\nplugin = {}\nreturn plugin\n",
+            )
+            .expect("write dup");
+        }
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 0);
+        assert!(
+            manager
+                .drain_warnings()
+                .iter()
+                .any(|w| w.message.contains("duplicate plugin name: 'same'"))
+        );
+    }
+    #[test]
+    fn plugin_requires_invalid_entry_rejects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("bad.lua"),
+            "-- author: Jane\n-- version: 1.0.0\n-- name: bad\n-- requires: ticker ~> 1.0\nplugin = {}\nreturn plugin\n",
+        )
+        .expect("write bad");
+        let manager = PluginManager::load(true, dir.path().to_str().expect("utf8"), false);
+        assert_eq!(manager.plugin_count(), 0);
+        assert!(
+            manager
+                .drain_warnings()
+                .iter()
+                .any(|w| w.message.contains("invalid plugin header entry"))
+        );
+    }
+    #[test]
+    fn version_compare_orders_dotted_numbers() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_versions("1.2.0", "1.2.0"), Ordering::Equal);
+        assert_eq!(compare_versions("1.2", "1.2.0"), Ordering::Equal);
+        assert_eq!(compare_versions("1.10.0", "1.2.0"), Ordering::Greater);
+        assert_eq!(compare_versions("2.0", "10.0"), Ordering::Less);
+        assert!(satisfies(VersionOp::GreaterOrEqual, "1.5.0", "1.2.0"));
+        assert!(!satisfies(VersionOp::GreaterOrEqual, "1.1.0", "1.2.0"));
+        assert!(satisfies(VersionOp::Equal, "1.0", "1.0.0"));
+        assert!(!satisfies(VersionOp::Less, "1.2.0", "1.2.0"));
     }
 }
