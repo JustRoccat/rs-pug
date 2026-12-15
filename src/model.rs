@@ -462,9 +462,10 @@ pub struct App {
     pub cover_bytes: Option<Vec<u8>>,
     pub cover_bitmap: Option<image::DynamicImage>,
     pub cover_protocol: Option<CoverProtocol>,
-    pub cover_proto_key: (String, u16, u16, u16, u16),
+    pub cover_proto_key: (String, crate::cover::CoverBackend, u16, u16, u16, u16),
     pub cover_loading: bool,
     pub cover_palette: Option<[[u8; 3]; 3]>,
+    pub opt_cover_backend: crate::cover::CoverBackend,
     pub opt_image_background: bool,
     pub opt_icons: bool,
     pub player_state: PlayerState,
@@ -552,9 +553,17 @@ impl App {
             cover_bytes: None,
             cover_bitmap: None,
             cover_protocol: None,
-            cover_proto_key: (String::new(), 0, 0, 0, 0),
+            cover_proto_key: (
+                String::new(),
+                crate::cover::CoverBackend::default(),
+                0,
+                0,
+                0,
+                0,
+            ),
             cover_loading: false,
             cover_palette: None,
+            opt_cover_backend: crate::cover::CoverBackend::default(),
             opt_image_background: true,
             opt_icons: true,
             player_state: PlayerState::Idle,
@@ -757,6 +766,7 @@ impl App {
             crate::config::normalize_download_format(&cfg.general.download_format);
         self.opt_download_dir = cfg.general.download_dir.clone();
         self.opt_smart_playlists_enabled = cfg.general.smart_playlists_enabled;
+        self.opt_cover_backend = cfg.general.cover_backend;
         self.opt_image_background = cfg.general.image_background;
         self.opt_icons = cfg.general.icons;
         self.opt_audio_normalize = cfg.general.audio_normalize;
@@ -834,6 +844,7 @@ impl App {
                 ),
                 download_dir: self.opt_download_dir.clone(),
                 smart_playlists_enabled: self.opt_smart_playlists_enabled,
+                cover_backend: self.opt_cover_backend,
                 image_background: self.opt_image_background,
                 icons: self.opt_icons,
                 audio_normalize: self.opt_audio_normalize,

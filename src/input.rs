@@ -754,6 +754,8 @@ pub fn handle_native_key_event(
                     extras::reset_speed(app, cmd_tx);
                 } else if app.options_index == ui_helpers::IMAGE_BG_OPTIONS_INDEX {
                     toggle_image_background(app);
+                } else if app.options_index == ui_helpers::COVER_BACKEND_OPTIONS_INDEX {
+                    cycle_cover_backend(app, 1);
                 } else if app.options_index == ui_helpers::ICONS_OPTIONS_INDEX {
                     toggle_icons(app);
                 } else if app.options_index == ui_helpers::NORMALIZE_OPTIONS_INDEX {
@@ -1066,6 +1068,7 @@ pub fn handle_native_key_event(
                 app.cycle_visualizer_style(-1);
                 save_config(&app.build_config());
             }
+            ui_helpers::COVER_BACKEND_OPTIONS_INDEX => cycle_cover_backend(app, -1),
             _ => {}
         },
         KeyCode::Char('l') | KeyCode::Right if is_core_options(app) => match app.options_index {
@@ -1134,6 +1137,7 @@ pub fn handle_native_key_event(
                 app.cycle_visualizer_style(1);
                 save_config(&app.build_config());
             }
+            ui_helpers::COVER_BACKEND_OPTIONS_INDEX => cycle_cover_backend(app, 1),
             _ => {}
         },
         KeyCode::Char('p') if is_core_options(app) => {
@@ -1307,6 +1311,12 @@ fn toggle_image_background(app: &mut App) {
         ),
         2,
     );
+}
+fn cycle_cover_backend(app: &mut App, delta: isize) {
+    app.opt_cover_backend = app.opt_cover_backend.cycle(delta);
+    app.cover_protocol = None;
+    crate::config::save_config(&app.build_config());
+    app.set_flash(format!("Cover art: {}", app.opt_cover_backend.label()), 2);
 }
 fn toggle_icons(app: &mut App) {
     app.opt_icons = !app.opt_icons;

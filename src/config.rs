@@ -166,6 +166,8 @@ pub struct GeneralConfig {
     pub smart_playlists_enabled: bool,
     #[serde(default = "default_true")]
     pub image_background: bool,
+    #[serde(default)]
+    pub cover_backend: crate::cover::CoverBackend,
     #[serde(default = "default_true")]
     pub icons: bool,
     #[serde(default)]
@@ -194,6 +196,7 @@ impl Default for GeneralConfig {
             visualizer_style: default_visualizer_style(),
             smart_playlists_enabled: true,
             image_background: true,
+            cover_backend: crate::cover::CoverBackend::default(),
             icons: true,
             audio_normalize: false,
             replaygain_mode: default_replaygain(),

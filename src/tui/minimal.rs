@@ -37,7 +37,12 @@ pub(super) fn draw_minimal(frame: &mut Frame, app: &App, pal: &Palette, anim: Co
 
     if app.opt_image_background {
         if let Some(stops) = app.cover_palette {
-            paint_minimal_backdrop(frame, area, stops);
+            let playing = app.player_state == PlayerState::Playing;
+            if app.opt_cover_backend.uses_gradient() {
+                paint_gradient_backdrop(frame, area, stops, app.anim_tick, playing);
+            } else {
+                paint_minimal_backdrop(frame, area, stops, app.anim_tick, playing);
+            }
         }
     }
 
@@ -84,14 +89,68 @@ fn minimal_backdrop_color(row: u16, height: u16, stops: [[u8; 3]; 3]) -> Color {
     )
 }
 
+fn pulse_factor(tick: u64, row: u16, playing: bool) -> f32 {
+    if !playing {
+        return 1.0;
+    }
+    1.0 + 0.06 * (tick as f32 * 0.08 + row as f32 * 0.15).sin()
+}
+
+fn scale_color(color: Color, factor: f32) -> Color {
+    match color {
+        Color::Rgb(r, g, b) => Color::Rgb(
+            (r as f32 * factor).clamp(0.0, 255.0) as u8,
+            (g as f32 * factor).clamp(0.0, 255.0) as u8,
+            (b as f32 * factor).clamp(0.0, 255.0) as u8,
+        ),
+        other => other,
+    }
+}
+
 // Paint backdrop
-fn paint_minimal_backdrop(frame: &mut Frame, area: Rect, stops: [[u8; 3]; 3]) {
+fn paint_minimal_backdrop(
+    frame: &mut Frame,
+    area: Rect,
+    stops: [[u8; 3]; 3],
+    tick: u64,
+    playing: bool,
+) {
     let buf = frame.buffer_mut();
     for y in area.y..area.y.saturating_add(area.height) {
-        let bg = minimal_backdrop_color(y.saturating_sub(area.y), area.height, stops);
+        let row = y.saturating_sub(area.y);
+        let bg = minimal_backdrop_color(row, area.height, stops);
+        let bg = scale_color(bg, pulse_factor(tick, row, playing));
         for x in area.x..area.x.saturating_add(area.width) {
             if let Some(cell) = buf.cell_mut((x, y)) {
                 cell.set_bg(bg);
+            }
+        }
+    }
+}
+
+fn paint_gradient_backdrop(
+    frame: &mut Frame,
+    area: Rect,
+    stops: [[u8; 3]; 3],
+    tick: u64,
+    playing: bool,
+) {
+    let buf = frame.buffer_mut();
+    let doubled = area.height.saturating_mul(2).max(1);
+    for y in area.y..area.y.saturating_add(area.height) {
+        let row = y.saturating_sub(area.y);
+        let p = pulse_factor(tick, row, playing);
+        let top = scale_color(
+            minimal_backdrop_color(row.saturating_mul(2), doubled, stops),
+            p,
+        );
+        let bottom = scale_color(
+            minimal_backdrop_color(row.saturating_mul(2).saturating_add(1), doubled, stops),
+            p,
+        );
+        for x in area.x..area.x.saturating_add(area.width) {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_char('▀').set_fg(top).set_bg(bottom);
             }
         }
     }
@@ -122,7 +181,12 @@ fn draw_minimal_title(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
         badges.push_str(&format!("  {:.2}x", app.playback_speed));
     }
     let w = area.width.saturating_sub(4) as usize;
-    let song_str = truncate_center(&song_str, w.max(8));
+    let playing = app.player_state == PlayerState::Playing;
+    let song_str = if playing {
+        marquee(&song_str, w.max(8), app.anim_tick)
+    } else {
+        truncate_center(&song_str, w.max(8))
+    };
     let mut sub = format!("{state_icon}  {artist_str}{badges}");
     if sub.chars().count() > w && w > 8 {
         sub = truncate_center(&sub, w);
@@ -278,6 +342,26 @@ fn truncate_center(s: &str, max: usize) -> String {
     out
 }
 
+fn marquee(s: &str, max: usize, tick: u64) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        return s.to_owned();
+    }
+    if max <= 1 {
+        return "…".to_owned();
+    }
+    let gap = 3;
+    let total = chars.len() + gap;
+    let off = (tick as usize / 6) % total;
+    let mut out = String::new();
+    for i in 0..max.saturating_sub(1) {
+        let idx = (off + i) % total;
+        out.push(if idx < chars.len() { chars[idx] } else { ' ' });
+    }
+    out.push('…');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,6 +460,50 @@ mod tests {
         assert!(mid.1 >= mid.0 && mid.1 >= mid.2, "green mid: {mid:?}");
         let _ = rgb(minimal_backdrop_color(0, 1, stops));
         let _ = rgb(minimal_backdrop_color(0, 0, stops));
+    }
+
+    #[test]
+    fn gradient_backdrop_shades_with_halfblocks() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let stops = [[200, 0, 0], [0, 200, 0], [0, 0, 200]];
+        let backend = TestBackend::new(40, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                paint_gradient_backdrop(frame, frame.area(), stops, 0, false);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let shaded = buf.content().iter().filter(|c| c.symbol() == "▀").count();
+        assert!(shaded > 300, "gradient fills area with halfblocks");
+        let top = buf.cell((5, 0)).expect("top cell");
+        assert_ne!(top.fg, top.bg, "shading blends fg into bg");
+    }
+
+    #[test]
+    fn backdrop_pulse_rests_when_paused() {
+        assert_eq!(pulse_factor(999, 7, false), 1.0);
+        for tick in [0, 5, 20, 100] {
+            let p = pulse_factor(tick, 3, true);
+            assert!((0.93..=1.07).contains(&p), "subtle breathe at {tick}: {p}");
+        }
+        assert_ne!(
+            pulse_factor(0, 0, true),
+            pulse_factor(10, 0, true),
+            "pulse moves with time"
+        );
+    }
+
+    #[test]
+    fn marquee_scrolls_long_titles_and_keeps_width() {
+        let title = "a very long song title that overflows";
+        assert_eq!(marquee("short", 20, 0), "short");
+        let first = marquee(title, 12, 0);
+        assert_eq!(first.chars().count(), 12);
+        assert!(first.ends_with('…'));
+        let later = marquee(title, 12, 60);
+        assert_eq!(later.chars().count(), 12);
+        assert_ne!(first, later, "text advances with ticks");
     }
 
     #[test]

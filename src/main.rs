@@ -367,7 +367,7 @@ async fn main() -> Result<()> {
     let mut last_ui_state: Option<PluginUiState> = None;
     let mut last_ui_surface_state: Option<PluginUiState> = None;
     let mut last_cover_build = Instant::now() - Duration::from_secs(60);
-    let mut proto_inflight: Option<(String, u16, u16, u16, u16)> = None;
+    let mut proto_inflight: Option<(String, crate::cover::CoverBackend, u16, u16, u16, u16)> = None;
     loop {
         while let Ok(hr) = hr_result_rx.try_recv() {
             let mut should_reload_plugins = hr.plugins_changed;
@@ -666,9 +666,15 @@ async fn main() -> Result<()> {
             );
             let (fw, fh) = cover::terminal_cell_size();
             let (cw, ch) = cover::square_cover_cells(avail.width, avail.height, fw, fh);
-            let key = (app.cover_key.clone(), cw, ch, fw, fh);
+            let backend = app.opt_cover_backend;
+            let key = (app.cover_key.clone(), backend, cw, ch, fw, fh);
             let song_changed = app.cover_proto_key.0 != app.cover_key;
+            let backend_changed = app.cover_proto_key.1 != backend;
+            if backend_changed {
+                app.cover_protocol = None;
+            }
             let throttled = !song_changed
+                && !backend_changed
                 && app.cover_protocol.is_some()
                 && last_cover_build.elapsed() < Duration::from_millis(200);
             if cw >= 10
@@ -680,20 +686,11 @@ async fn main() -> Result<()> {
                 if let Some(bitmap) = app.cover_bitmap.clone() {
                     let tx = proto_tx.clone();
                     tokio::task::spawn_blocking(move || {
-                        let filled = cover::upscale_to_fill(bitmap, cw, ch, fw, fh);
-                        let protocol = ratatui_image::protocol::halfblocks::Halfblocks::new(
-                            filled,
-                            ratatui::layout::Size::new(cw, ch),
-                        )
-                        .ok()
-                        .map(|hb| {
-                            crate::model::CoverProtocol(
-                                ratatui_image::protocol::Protocol::Halfblocks(hb),
-                            )
-                        });
+                        let protocol = cover::encode_cover(bitmap, cw, ch, fw, fh, backend)
+                            .map(crate::model::CoverProtocol);
                         let _ = tx.send(ProtoResult { key, protocol });
                     });
-                    proto_inflight = Some((app.cover_key.clone(), cw, ch, fw, fh));
+                    proto_inflight = Some((app.cover_key.clone(), backend, cw, ch, fw, fh));
                     last_cover_build = Instant::now();
                 }
             }
@@ -1089,7 +1086,7 @@ struct HotReloadPaths {
 }
 // Protocol result
 struct ProtoResult {
-    key: (String, u16, u16, u16, u16),
+    key: (String, crate::cover::CoverBackend, u16, u16, u16, u16),
     protocol: Option<crate::model::CoverProtocol>,
 }
 struct HotReloadState {

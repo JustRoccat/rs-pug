@@ -46,10 +46,11 @@ pub enum LocalNavItems<'a> {
     Albums(Vec<String>),
     Songs(Vec<&'a crate::model::LocalSong>),
 }
-pub const MAX_OPTIONS_INDEX: usize = 25;
+pub const MAX_OPTIONS_INDEX: usize = 26;
 pub const KEY_MUTE_OPTIONS_INDEX: usize = 11;
 pub const SPEED_OPTIONS_INDEX: usize = 12;
 pub const IMAGE_BG_OPTIONS_INDEX: usize = 13;
+pub const COVER_BACKEND_OPTIONS_INDEX: usize = 26;
 pub const ICONS_OPTIONS_INDEX: usize = 14;
 pub const DOWNLOAD_FORMAT_OPTIONS_INDEX: usize = 15;
 pub const DOWNLOAD_DIR_OPTIONS_INDEX: usize = 16;

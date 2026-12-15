@@ -23,6 +23,7 @@ pub enum Action {
     ToggleEq,
     ToggleMinimal,
     ToggleImageBackground,
+    CycleCoverBackend,
     ToggleIcons,
     ToggleNormalize,
     CycleReplaygain,
@@ -158,6 +159,11 @@ pub fn all_commands() -> Vec<PaletteCommand> {
             name: "image background",
             hint: "toggle minimal cover tint",
             action: Action::ToggleImageBackground,
+        },
+        PaletteCommand {
+            name: "cover art",
+            hint: "cycle halfblocks/gradient/kitty/sixel/auto",
+            action: Action::CycleCoverBackend,
         },
         PaletteCommand {
             name: "ui effects",
@@ -399,6 +405,12 @@ pub fn dispatch(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>, action: 
                 ),
                 2,
             );
+        }
+        Action::CycleCoverBackend => {
+            app.opt_cover_backend = app.opt_cover_backend.cycle(1);
+            app.cover_protocol = None;
+            crate::config::save_config(&app.build_config());
+            app.set_flash(format!("Cover art: {}", app.opt_cover_backend.label()), 2);
         }
         Action::ToggleIcons => {
             app.opt_icons = !app.opt_icons;

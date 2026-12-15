@@ -218,6 +218,13 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
                     app.visualizer_style
                 ),
             ),
+            (
+                "⊞",
+                format!(
+                    "Cover art  {}  (h/l cycle halfblocks/gradient/kitty/sixel/auto)",
+                    app.opt_cover_backend.label()
+                ),
+            ),
         ];
         rows.into_iter()
             .enumerate()

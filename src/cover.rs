@@ -1,10 +1,168 @@
 use crate::model::Song;
 use lofty::file::TaggedFileExt;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 static PROBED_CELL: OnceLock<(u16, u16)> = OnceLock::new();
+static KITTY_ID: AtomicU32 = AtomicU32::new(0x1000);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CoverBackend {
+    Halfblocks,
+    Gradient,
+    Kitty,
+    Sixel,
+    #[default]
+    Auto,
+}
+
+impl CoverBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Halfblocks => "halfblocks",
+            Self::Gradient => "gradient",
+            Self::Kitty => "kitty",
+            Self::Sixel => "sixel",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub fn uses_gradient(self) -> bool {
+        !matches!(self, Self::Halfblocks)
+    }
+
+    pub fn cycle(self, delta: isize) -> Self {
+        const ORDER: [CoverBackend; 5] = [
+            CoverBackend::Halfblocks,
+            CoverBackend::Gradient,
+            CoverBackend::Kitty,
+            CoverBackend::Sixel,
+            CoverBackend::Auto,
+        ];
+        let pos = ORDER.iter().position(|b| *b == self).unwrap_or(0) as isize;
+        let next = (pos + delta).rem_euclid(ORDER.len() as isize) as usize;
+        ORDER[next]
+    }
+}
+
+impl FromStr for CoverBackend {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_lowercase().as_str() {
+            "halfblocks" | "halfblock" | "blocks" => Ok(Self::Halfblocks),
+            "gradient" | "cava" | "shaded" => Ok(Self::Gradient),
+            "kitty" => Ok(Self::Kitty),
+            "sixel" => Ok(Self::Sixel),
+            "auto" | "" => Ok(Self::Auto),
+            _ => Err(format!("unknown cover backend '{raw}'")),
+        }
+    }
+}
+
+impl serde::Serialize for CoverBackend {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CoverBackend {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+pub fn is_tmux() -> bool {
+    std::env::var("TERM").is_ok_and(|t| t.starts_with("tmux"))
+        || std::env::var("TERM_PROGRAM").is_ok_and(|p| p == "tmux")
+}
+
+fn kitty_hint() -> bool {
+    std::env::var("KITTY_WINDOW_ID").is_ok_and(|v| !v.trim().is_empty())
+        || std::env::var("TERM").is_ok_and(|t| t.to_lowercase().contains("kitty"))
+        || std::env::var("TERM_PROGRAM").is_ok_and(|p| {
+            let p = p.to_lowercase();
+            p.contains("kitty") || p.contains("ghostty")
+        })
+}
+
+fn sixel_hint() -> bool {
+    std::env::var("TERM").is_ok_and(|t| {
+        let t = t.to_lowercase();
+        t.contains("sixel") || t.contains("mlterm") || t.contains("foot") || t.contains("contour")
+    })
+}
+
+pub fn resolve_backend(backend: CoverBackend) -> CoverBackend {
+    match backend {
+        CoverBackend::Auto => {
+            if kitty_hint() {
+                CoverBackend::Kitty
+            } else if sixel_hint() {
+                CoverBackend::Sixel
+            } else {
+                CoverBackend::Gradient
+            }
+        }
+        other => other,
+    }
+}
+
+pub fn encode_cover(
+    img: image::DynamicImage,
+    cols: u16,
+    rows: u16,
+    font_w: u16,
+    font_h: u16,
+    backend: CoverBackend,
+) -> Option<ratatui_image::protocol::Protocol> {
+    if cols == 0 || rows == 0 {
+        return None;
+    }
+    let area = ratatui::layout::Size::new(cols, rows);
+    match resolve_backend(backend) {
+        CoverBackend::Kitty => {
+            let px_w = (cols as u32 * font_w.max(1) as u32).max(1);
+            let px_h = (rows as u32 * font_h.max(1) as u32).max(1);
+            let resized = img.resize_exact(px_w, px_h, image::imageops::FilterType::Triangle);
+            let id = KITTY_ID
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1)
+                .max(1);
+            ratatui_image::protocol::kitty::Kitty::new(resized, area, id, is_tmux(), false)
+                .ok()
+                .map(ratatui_image::protocol::Protocol::Kitty)
+        }
+        CoverBackend::Sixel => {
+            let px_w = (cols as u32 * font_w.max(1) as u32).max(1);
+            let px_h = (rows as u32 * font_h.max(1) as u32).max(1);
+            let resized = img.resize_exact(px_w, px_h, image::imageops::FilterType::Triangle);
+            ratatui_image::protocol::sixel::Sixel::new(resized, area, is_tmux())
+                .ok()
+                .map(ratatui_image::protocol::Protocol::Sixel)
+        }
+        _ => {
+            let filled = upscale_to_fill(img, cols, rows, font_w, font_h);
+            ratatui_image::protocol::halfblocks::Halfblocks::new(filled, area)
+                .ok()
+                .map(ratatui_image::protocol::Protocol::Halfblocks)
+        }
+    }
+}
 
 pub struct CoverResult {
     pub key: String,
@@ -568,5 +726,75 @@ mod tests {
         let decoded = decode_cover(&png).expect("decodable");
         assert_eq!((decoded.width(), decoded.height()), (48, 48));
         assert!(decode_cover(b"definitely not an image").is_none());
+    }
+
+    #[test]
+    fn cover_backend_cycles_through_all_modes() {
+        use super::CoverBackend;
+        let start = CoverBackend::Halfblocks;
+        assert_eq!(start.cycle(1), CoverBackend::Gradient);
+        assert_eq!(start.cycle(-1), CoverBackend::Auto);
+        assert_eq!(CoverBackend::Auto.cycle(1), CoverBackend::Halfblocks);
+        assert_eq!(CoverBackend::Kitty.cycle(1), CoverBackend::Sixel);
+        assert_eq!(CoverBackend::Sixel.cycle(-1), CoverBackend::Kitty);
+    }
+
+    #[test]
+    fn cover_backend_parses_known_names() {
+        use super::CoverBackend;
+        assert_eq!(
+            "kitty".parse::<CoverBackend>().unwrap(),
+            CoverBackend::Kitty
+        );
+        assert_eq!(
+            "SIXEL".parse::<CoverBackend>().unwrap(),
+            CoverBackend::Sixel
+        );
+        assert_eq!(
+            "gradient".parse::<CoverBackend>().unwrap(),
+            CoverBackend::Gradient
+        );
+        assert_eq!(
+            "halfblocks".parse::<CoverBackend>().unwrap(),
+            CoverBackend::Halfblocks
+        );
+        assert!("nope".parse::<CoverBackend>().is_err());
+    }
+
+    #[test]
+    fn cover_backend_gradient_flag_marks_only_legacy_solid() {
+        use super::CoverBackend;
+        assert!(!CoverBackend::Halfblocks.uses_gradient());
+        for backend in [
+            CoverBackend::Gradient,
+            CoverBackend::Kitty,
+            CoverBackend::Sixel,
+            CoverBackend::Auto,
+        ] {
+            assert!(backend.uses_gradient(), "{backend:?} shades");
+        }
+    }
+
+    #[test]
+    fn encode_cover_builds_every_backend() {
+        use super::{CoverBackend, encode_cover};
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([200, 30, 90, 255]),
+        ));
+        for backend in [
+            CoverBackend::Halfblocks,
+            CoverBackend::Gradient,
+            CoverBackend::Kitty,
+            CoverBackend::Sixel,
+            CoverBackend::Auto,
+        ] {
+            let proto = encode_cover(img.clone(), 20, 10, 8, 16, backend);
+            assert!(proto.is_some(), "{backend:?} encodes");
+            let size = proto.unwrap().size();
+            assert_eq!((size.width, size.height), (20, 10), "{backend:?} fits");
+        }
+        assert!(encode_cover(img, 0, 10, 8, 16, CoverBackend::Auto).is_none());
     }
 }
