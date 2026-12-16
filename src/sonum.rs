@@ -19,12 +19,12 @@ pub struct SonumServer {
 
 impl SonumServer {
     pub fn base_url(&self) -> String {
-        format!(
-            "{}://{}:{}",
-            normalize_scheme(&self.scheme),
-            self.host,
-            self.port
-        )
+        let host = if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        format!("{}://{host}:{}", normalize_scheme(&self.scheme), self.port)
     }
     pub fn display_name(&self) -> String {
         if self.name.trim().is_empty() {
@@ -280,6 +280,15 @@ fn fetch_albums(server: &SonumServer, query: &str, limit: u8) -> Result<Vec<Sonu
 }
 
 fn fetch_track_by_id(server: &SonumServer, id: &str) -> Result<SonumTrackDto> {
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.contains('?')
+        || id.contains('#')
+    {
+        anyhow::bail!("invalid Sonum track id: {id}");
+    }
     let url = format!("{}/tracks/{id}", server.base_url());
     let mut request = ureq::get(&url)
         .config()
@@ -298,10 +307,16 @@ fn fetch_track_by_id(server: &SonumServer, id: &str) -> Result<SonumTrackDto> {
 }
 
 fn track_to_song(server: &SonumServer, track: SonumTrackDto) -> Song {
+    // a stream_url without a leading slash would merge into the authority (host:port@evil)
+    let stream_url = if track.stream_url.starts_with('/') {
+        track.stream_url.clone()
+    } else {
+        format!("/{}", track.stream_url)
+    };
     Song {
         id: track.id,
         title: track.title,
-        webpage_url: format!("{}{}", server.base_url(), track.stream_url),
+        webpage_url: format!("{}{}", server.base_url(), stream_url),
         uploader: Some(track.artist),
         duration: track.duration_seconds.map(|d| d as f64),
         origin: Some("sonum".to_owned()),
@@ -329,10 +344,14 @@ pub fn sanitize_download_filename(title: &str) -> String {
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
-        "track".to_owned()
-    } else {
-        trimmed.to_owned()
+        return "track".to_owned();
     }
+    // keep room for ".ext" under the 255-byte filename limit
+    let mut out = trimmed.to_owned();
+    while out.len() > 200 {
+        out.pop();
+    }
+    out
 }
 
 pub fn stream_extension(url: &str) -> String {
@@ -394,7 +413,8 @@ pub async fn search_songs(limit: u8, query: String) -> Result<Vec<Song>> {
 pub async fn search_albums(limit: u8, query: String) -> Result<Vec<Album>> {
     tokio::task::spawn_blocking(move || {
         let mut albums: Vec<Album> = Vec::new();
-        for server in load_sonum_config().all_servers() {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        'servers: for server in load_sonum_config().all_servers() {
             let summaries = match fetch_albums(&server, &query, limit) {
                 Ok(summaries) => summaries,
                 Err(err) => {
@@ -404,7 +424,11 @@ pub async fn search_albums(limit: u8, query: String) -> Result<Vec<Album>> {
             };
             for summary in summaries {
                 let mut tracks = Vec::new();
-                for id in &summary.track_ids {
+                for id in summary.track_ids.iter().take(500) {
+                    if std::time::Instant::now() > deadline {
+                        log::warn!("Sonum album search deadline reached, keeping partial results");
+                        break 'servers;
+                    }
                     match fetch_track_by_id(&server, id) {
                         Ok(track) => tracks.push(track),
                         Err(err) => log::warn!("skipping Sonum track {id}: {err:#}"),
@@ -537,5 +561,58 @@ api_token = "secret"
         assert_eq!(stream_extension("http://x/song.flac"), "flac");
         assert_eq!(sanitize_download_filename("a/b\\c"), "a_b_c");
         assert_eq!(sanitize_download_filename("   "), "track");
+        assert!(sanitize_download_filename(&"x".repeat(300)).len() <= 200);
+        assert!(sanitize_download_filename(&"ł".repeat(200)).len() <= 200);
+    }
+
+    #[test]
+    fn ipv6_host_is_bracketed_in_base_url() {
+        let server = SonumServer {
+            name: String::new(),
+            scheme: "http".to_owned(),
+            host: "::1".to_owned(),
+            port: 8420,
+            api_token: None,
+        };
+        assert_eq!(server.base_url(), "http://[::1]:8420");
+        assert!(server.is_loopback_host());
+    }
+
+    #[test]
+    fn stream_url_cannot_escape_to_another_host() {
+        let server = SonumServer {
+            name: String::new(),
+            scheme: "http".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 8420,
+            api_token: None,
+        };
+        let mut track = album_track("1", "One", None, None);
+        track.stream_url = "@evil.example/x.mp3".to_owned();
+        let song = track_to_song(&server, track);
+        assert_eq!(
+            song.webpage_url,
+            "http://127.0.0.1:8420/@evil.example/x.mp3"
+        );
+        let track = album_track("1", "One", None, None);
+        assert_eq!(
+            track_to_song(&server, track).webpage_url,
+            "http://127.0.0.1:8420/tracks/1/stream"
+        );
+    }
+
+    #[test]
+    fn invalid_track_id_is_rejected_before_any_request() {
+        let server = SonumServer {
+            name: String::new(),
+            scheme: "http".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 9,
+            api_token: None,
+        };
+        for id in ["../x", "a/b", "a?y=1", ""] {
+            let err = fetch_track_by_id(&server, id).unwrap_err();
+            assert!(err.to_string().contains("invalid Sonum track id"), "{id}");
+        }
     }
 }

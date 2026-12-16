@@ -1,10 +1,11 @@
 use crate::model::Song;
 use lofty::file::TaggedFileExt;
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static PROBED_CELL: OnceLock<(u16, u16)> = OnceLock::new();
 static KITTY_ID: AtomicU32 = AtomicU32::new(0x1000);
@@ -253,7 +254,13 @@ fn sonum_art_bytes(song: &Song) -> Option<Vec<u8>> {
         request = request.header("Authorization", &format!("Bearer {token}"));
     }
     let mut response = request.call().ok()?;
-    let body = response.body_mut().read_to_vec().ok()?;
+    let mut body = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(12 * 1024 * 1024 + 1)
+        .read_to_end(&mut body)
+        .ok()?;
     if body.is_empty() || body.len() > 12 * 1024 * 1024 {
         return None;
     }
@@ -265,7 +272,16 @@ fn sonum_art_bytes(song: &Song) -> Option<Vec<u8>> {
 
 // Decode cover bytes
 pub fn decode_cover(bytes: &[u8]) -> Option<image::DynamicImage> {
-    let img = image::load_from_memory(bytes).ok()?;
+    // a tiny compressed image can still decode to hundreds of megabytes
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     Some(crop_landscape_to_square(img))
 }
 
@@ -355,6 +371,9 @@ pub fn upscale_to_fill(
         return img;
     }
     let (nw, nh) = (((iw * scale) as u32).max(1), ((ih * scale) as u32).max(1));
+    if (nw as u64) * (nh as u64) > 16_000_000 {
+        return img;
+    }
     img.resize_exact(nw, nh, image::imageops::FilterType::Triangle)
 }
 
@@ -482,18 +501,43 @@ fn remote_bytes(song: &Song) -> Option<Vec<u8>> {
 }
 
 fn thumbnail_url(page_url: &str) -> Option<String> {
-    let out = std::process::Command::new("yt-dlp")
+    let mut child = std::process::Command::new("yt-dlp")
         .arg("--no-playlist")
         .arg("--skip-download")
         .arg("--print")
         .arg("thumbnail")
         .arg(page_url)
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .ok()?;
-    if !out.status.success() {
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(64 * 1024).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
+    };
+    if !status.success() {
         return None;
     }
-    let first = String::from_utf8_lossy(&out.stdout)
+    let out = rx.recv_timeout(Duration::from_secs(2)).ok()?;
+    let first = String::from_utf8_lossy(&out)
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty() && l != &"NA")?
@@ -512,7 +556,12 @@ fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
         .build()
         .call()
         .ok()?;
-    let body = resp.body_mut().read_to_vec().ok()?;
+    let mut body = Vec::new();
+    resp.body_mut()
+        .as_reader()
+        .take(12 * 1024 * 1024 + 1)
+        .read_to_end(&mut body)
+        .ok()?;
     if body.is_empty() || body.len() > 12 * 1024 * 1024 {
         return None;
     }

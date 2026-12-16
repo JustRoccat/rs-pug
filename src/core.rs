@@ -58,9 +58,30 @@ pub enum CoreCmd {
         format: String,
     },
     Quit,
-    HandleSearchDone(Vec<Song>),
-    HandlePlayReady(Song),
-    HandleAlbumSearchDone(Vec<crate::model::Album>),
+    HandleSearchDone {
+        seq: u64,
+        songs: Vec<Song>,
+    },
+    HandleSearchFailed {
+        seq: u64,
+        msg: String,
+    },
+    HandlePlayReady {
+        seq: u64,
+        song: Song,
+    },
+    HandleAlbumSearchDone {
+        seq: u64,
+        albums: Vec<crate::model::Album>,
+    },
+    HandleAlbumSearchFailed {
+        seq: u64,
+        msg: String,
+    },
+    SmartQueueDone {
+        for_id: String,
+        song: Song,
+    },
     ExpandAlbum {
         index: usize,
         url: String,
@@ -90,7 +111,9 @@ pub enum CoreEvent {
     Started(Song),
     Paused,
     Resumed,
+    Stopped,
     TrackFinished,
+    MpvRestarted,
     YtFallback {
         old_id: String,
         song: Song,
@@ -116,71 +139,24 @@ pub struct Core {
     history: VecDeque<Song>,
     volume: u8,
     muted: bool,
+    paused: bool,
     was_playing: bool,
     playing_since: Option<std::time::Instant>,
     failed_over: Option<String>,
     fallback_pending: Option<String>,
     last_nav: Option<std::time::Instant>,
     last_pos: Option<f64>,
+    play_gen: u64,
+    search_gen: u64,
+    album_gen: u64,
     plugins: Arc<Mutex<PluginManager>>,
 }
 
 impl Core {
     pub async fn new(config: Config, plugins: Arc<Mutex<PluginManager>>) -> Result<Self> {
-        crate::config::ensure_socket_parent(&config.mpv.socket);
-        let sonum_servers = crate::sonum::load_sonum_config().all_servers();
-        for server in sonum_servers.iter().filter(|s| s.token_over_plaintext()) {
-            log::warn!(
-                "Sonum api_token for '{}' is set with non-loopback host over plain http ({}); consider scheme = \"https\"",
-                server.display_name(),
-                server.base_url()
-            );
-        }
-        let mut mpv = Command::new("mpv");
-        mpv.arg("--idle")
-            .arg("--no-video")
-            .arg("--profile=high-quality")
-            .arg("--audio-display=no")
-            .arg("--volume=70")
-            .arg("--audio-client-name=rs-pug")
-            .arg(format!(
-                "--replaygain={}",
-                crate::config::mpv_replaygain(&config.general.replaygain_mode)
-            ))
-            .arg(format!(
-                "--gapless-audio={}",
-                if config.general.gapless { "yes" } else { "no" }
-            ))
-            .arg(format!("--input-ipc-server={}", config.mpv.socket));
-        let sonum_tokens: Vec<&str> = sonum_servers
-            .iter()
-            .filter_map(|s| s.api_token.as_deref())
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .collect();
-        if sonum_tokens.len() > 1 {
-            log::warn!("multiple Sonum servers define api_token; mpv streaming uses the first one");
-        }
-        if let Some(token) = sonum_tokens.first() {
-            mpv.arg(format!(
-                "--http-header-fields=Authorization: Bearer {token}"
-            ));
-        }
-        let mpv_child = mpv
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|err| anyhow::anyhow!("failed to start mpv (is `mpv` installed?): {err}"))?;
+        let mpv_child = spawn_mpv(&config)?;
         wait_for_mpv_socket(config.mpv.socket.as_str()).await?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(
-                config.mpv.socket.as_str(),
-                std::fs::Permissions::from_mode(0o600),
-            );
-        }
+        restrict_socket_permissions(config.mpv.socket.as_str());
         let custom_sources = std::sync::Arc::new(config.search.custom_sources.clone());
         let (mpv_event_tx, mpv_event_rx) = mpsc::unbounded_channel();
         let mpv = Mpv::connect(config.mpv.socket.as_str(), mpv_event_tx);
@@ -194,12 +170,16 @@ impl Core {
             history: VecDeque::new(),
             volume: 70,
             muted: false,
+            paused: false,
             was_playing: false,
             playing_since: None,
             failed_over: None,
             fallback_pending: None,
             last_nav: None,
             last_pos: None,
+            play_gen: 0,
+            search_gen: 0,
+            album_gen: 0,
         };
         Ok(core)
     }
@@ -216,6 +196,12 @@ impl Core {
         loop {
             tokio::select! {
                 _ = tick.tick() => {
+                    if matches!(self.mpv_child.try_wait(), Ok(Some(_)))
+                        && let Err(err) =
+                            self.respawn_mpv(&mut mpv_events, &tx).await
+                    {
+                        log::warn!("mpv respawn failed: {err}");
+                    }
                     if let Err(err) = self.poll_playback_finished(&tx, &cmd_tx).await {
                         let msg = err.to_string();
                         if !msg.contains("mpv connection lost")
@@ -229,7 +215,12 @@ impl Core {
                     if let Some(MpvEvent::EndFile { reason }) = msg
                         && reason == "error"
                     {
-                        self.maybe_failover(self.playing_since, &cmd_tx);
+                        // take the same state the poll path takes, or it emits a second TrackFinished
+                        self.was_playing = false;
+                        let started = self.playing_since.take();
+                        if !self.maybe_failover(started, &cmd_tx) {
+                            let _ = tx.send(CoreEvent::TrackFinished);
+                        }
                     }
                 }
                 maybe_cmd = rx.recv() => {
@@ -241,12 +232,13 @@ impl Core {
                             let customs = std::sync::Arc::clone(&self.custom_sources);
                             let plugins = std::sync::Arc::clone(&self.plugins);
                             let cmd_tx = cmd_tx.clone();
-                            let tx = tx.clone();
+                            self.search_gen = self.search_gen.wrapping_add(1);
+                            let seq = self.search_gen;
                             tokio::spawn(async move {
                                 let query = plugin_search_query(plugins, query).await;
                                 match search_songs(limit, query, source, &customs).await {
-                                    Ok(songs) => { let _ = cmd_tx.send(CoreCmd::HandleSearchDone(songs)); }
-                                    Err(err) => { let _ = tx.send(CoreEvent::SearchFailed(format!("{err:#}"))); }
+                                    Ok(songs) => { let _ = cmd_tx.send(CoreCmd::HandleSearchDone { seq, songs }); }
+                                    Err(err) => { let _ = cmd_tx.send(CoreCmd::HandleSearchFailed { seq, msg: format!("{err:#}") }); }
                                 }
                             });
                             Ok(())
@@ -257,12 +249,13 @@ impl Core {
                             let customs = std::sync::Arc::clone(&self.custom_sources);
                             let plugins = std::sync::Arc::clone(&self.plugins);
                             let cmd_tx = cmd_tx.clone();
-                            let tx = tx.clone();
+                            self.album_gen = self.album_gen.wrapping_add(1);
+                            let seq = self.album_gen;
                             tokio::spawn(async move {
                                 let query = plugin_search_query(plugins, query).await;
                                 match search_albums(limit, query, source, &customs).await {
-                                    Ok(albums) => { let _ = cmd_tx.send(CoreCmd::HandleAlbumSearchDone(albums)); }
-                                    Err(err) => { let _ = tx.send(CoreEvent::AlbumSearchFailed(format!("{err:#}"))); }
+                                    Ok(albums) => { let _ = cmd_tx.send(CoreCmd::HandleAlbumSearchDone { seq, albums }); }
+                                    Err(err) => { let _ = cmd_tx.send(CoreCmd::HandleAlbumSearchFailed { seq, msg: format!("{err:#}") }); }
                                 }
                             });
                             Ok(())
@@ -279,7 +272,8 @@ impl Core {
                             Ok(())
                         }
                         CoreCmd::Play(song) => {
-                            let _ = play_tx.send(song);
+                            self.play_gen = self.play_gen.wrapping_add(1);
+                            let _ = play_tx.send((self.play_gen, song));
                             Ok(())
                         },
                         CoreCmd::SmartQueue(song) => {
@@ -294,9 +288,19 @@ impl Core {
                             });
                             Ok(())
                         }
+                        CoreCmd::SmartQueueDone { for_id, song } => {
+                            if self.history.front().is_some_and(|s| s.id == for_id) {
+                                self.play_gen = self.play_gen.wrapping_add(1);
+                                let _ = play_tx.send((self.play_gen, song));
+                            }
+                            Ok(())
+                        }
                         CoreCmd::TogglePause => self.toggle_pause(&tx).await,
                         CoreCmd::SetPaused(paused) => self.set_paused(paused, &tx).await,
-                        CoreCmd::Stop => self.stop(&tx).await,
+                        CoreCmd::Stop => {
+                            self.play_gen = self.play_gen.wrapping_add(1);
+                            self.stop(&tx).await
+                        }
                         CoreCmd::VolumeUp => self.change_volume(5, &tx).await,
                         CoreCmd::VolumeDown => self.change_volume(-5, &tx).await,
                         CoreCmd::SetVolume(value) => self.set_volume(value, &tx).await,
@@ -312,7 +316,8 @@ impl Core {
                                 duration: None,
                                 origin: None,
                             };
-                            let _ = play_tx.send(song);
+                            self.play_gen = self.play_gen.wrapping_add(1);
+                            let _ = play_tx.send((self.play_gen, song));
                             Ok(())
                         }
                         CoreCmd::RawMpv(command) => self.mpv.cmd(command).await,
@@ -335,24 +340,49 @@ impl Core {
                             self.custom_sources = customs;
                             Ok(())
                         }
-                        CoreCmd::HandleSearchDone(songs) => {
-                            let plugins = std::sync::Arc::clone(&self.plugins);
-                            let tx = tx.clone();
-                            tokio::spawn(async move {
-                                let songs = plugin_search_results(plugins, songs).await;
-                                let _ = tx.send(CoreEvent::SearchDone(songs));
-                            });
+                        CoreCmd::HandleSearchDone { seq, songs } => {
+                            if seq != self.search_gen {
+                                Ok(())
+                            } else {
+                                let plugins = std::sync::Arc::clone(&self.plugins);
+                                let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let songs = plugin_search_results(plugins, songs).await;
+                                    let _ = tx.send(CoreEvent::SearchDone(songs));
+                                });
+                                Ok(())
+                            }
+                        }
+                        CoreCmd::HandleSearchFailed { seq, msg } => {
+                            if seq == self.search_gen {
+                                let _ = tx.send(CoreEvent::SearchFailed(msg));
+                            }
                             Ok(())
                         }
-                        CoreCmd::HandleAlbumSearchDone(albums) => {
-                            let _ = tx.send(CoreEvent::AlbumSearchDone(albums));
+                        CoreCmd::HandleAlbumSearchDone { seq, albums } => {
+                            if seq == self.album_gen {
+                                let _ = tx.send(CoreEvent::AlbumSearchDone(albums));
+                            }
+                            Ok(())
+                        }
+                        CoreCmd::HandleAlbumSearchFailed { seq, msg } => {
+                            if seq == self.album_gen {
+                                let _ = tx.send(CoreEvent::AlbumSearchFailed(msg));
+                            }
                             Ok(())
                         }
                         CoreCmd::HandleAlbumExpanded { index, songs } => {
                             let _ = tx.send(CoreEvent::AlbumExpanded { index, songs });
                             Ok(())
                         }
-                        CoreCmd::HandlePlayReady(song) => self.play(song, &tx).await,
+                        CoreCmd::HandlePlayReady { seq, song } => {
+                            if seq != self.play_gen {
+                                Ok(())
+                            } else {
+                                self.failed_over = None;
+                                self.play(song, &tx).await
+                            }
+                        }
                         CoreCmd::FallbackDone { old_id, fb } => {
                             if self.fallback_pending.as_deref() != Some(old_id.as_str()) {
                                 Ok(())
@@ -393,6 +423,10 @@ impl Core {
         self.mpv
             .cmd(json!(["loadfile", song.webpage_url, "replace"]))
             .await?;
+        self.mpv
+            .cmd(json!(["set_property", "pause", false]))
+            .await?;
+        self.paused = false;
         self.history.push_front(song.clone());
         if self.history.len() > 128 {
             self.history.pop_back();
@@ -404,15 +438,12 @@ impl Core {
         let _ = tx.send(CoreEvent::Started(song));
         Ok(())
     }
-    async fn toggle_pause(&self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
-        self.mpv.cmd(json!(["cycle", "pause"])).await?;
-        let _ = tx.send(CoreEvent::Paused);
-        Ok(())
-    }
-    async fn set_paused(&self, paused: bool, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+    async fn toggle_pause(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+        let paused = !self.paused;
         self.mpv
             .cmd(json!(["set_property", "pause", paused]))
             .await?;
+        self.paused = paused;
         let _ = tx.send(if paused {
             CoreEvent::Paused
         } else {
@@ -420,9 +451,30 @@ impl Core {
         });
         Ok(())
     }
-    async fn stop(&self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
+    async fn set_paused(
+        &mut self,
+        paused: bool,
+        tx: &mpsc::UnboundedSender<CoreEvent>,
+    ) -> Result<()> {
+        self.mpv
+            .cmd(json!(["set_property", "pause", paused]))
+            .await?;
+        self.paused = paused;
+        let _ = tx.send(if paused {
+            CoreEvent::Paused
+        } else {
+            CoreEvent::Resumed
+        });
+        Ok(())
+    }
+    async fn stop(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         self.mpv.cmd(json!(["stop"])).await?;
-        let _ = tx.send(CoreEvent::TrackFinished);
+        self.was_playing = false;
+        self.playing_since = None;
+        self.fallback_pending = None;
+        self.last_pos = None;
+        self.paused = false;
+        let _ = tx.send(CoreEvent::Stopped);
         Ok(())
     }
     async fn next(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
@@ -431,6 +483,8 @@ impl Core {
         let cancelled = self.fallback_pending.take().is_some();
         let _ = tx.send(if cancelled {
             CoreEvent::TrackFinished
+        } else if self.paused {
+            CoreEvent::Paused
         } else {
             CoreEvent::Resumed
         });
@@ -442,6 +496,8 @@ impl Core {
         let cancelled = self.fallback_pending.take().is_some();
         let _ = tx.send(if cancelled {
             CoreEvent::TrackFinished
+        } else if self.paused {
+            CoreEvent::Paused
         } else {
             CoreEvent::Resumed
         });
@@ -471,14 +527,18 @@ impl Core {
     }
     async fn seek_by(&self, seconds: i32, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         self.mpv.cmd(json!(["seek", seconds, "relative"])).await?;
-        let _ = tx.send(CoreEvent::Resumed);
+        if !self.paused {
+            let _ = tx.send(CoreEvent::Resumed);
+        }
         Ok(())
     }
     async fn seek_to(&self, position: f64, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
         self.mpv
             .cmd(json!(["seek", position.max(0.0), "absolute"]))
             .await?;
-        let _ = tx.send(CoreEvent::Resumed);
+        if !self.paused {
+            let _ = tx.send(CoreEvent::Resumed);
+        }
         Ok(())
     }
     async fn set_speed(&self, speed: f32, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
@@ -486,7 +546,9 @@ impl Core {
         self.mpv
             .cmd(json!(["set_property", "speed", clamped]))
             .await?;
-        let _ = tx.send(CoreEvent::Resumed);
+        if !self.paused {
+            let _ = tx.send(CoreEvent::Resumed);
+        }
         Ok(())
     }
     async fn toggle_mute(&mut self, tx: &mpsc::UnboundedSender<CoreEvent>) -> Result<()> {
@@ -510,7 +572,8 @@ impl Core {
         started: Option<std::time::Instant>,
         cmd_tx: &mpsc::UnboundedSender<CoreCmd>,
     ) -> bool {
-        let early = started.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        let early = started.is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+            || self.last_pos.is_none_or(|pos| pos < 5.0);
         let naved = match (started, self.last_nav) {
             (Some(s), Some(n)) => n > s,
             _ => false,
@@ -540,6 +603,26 @@ impl Core {
         });
         true
     }
+    async fn respawn_mpv(
+        &mut self,
+        events_rx: &mut mpsc::UnboundedReceiver<MpvEvent>,
+        tx: &mpsc::UnboundedSender<CoreEvent>,
+    ) -> Result<()> {
+        let child = spawn_mpv(&self.config)?;
+        wait_for_mpv_socket(self.config.mpv.socket.as_str()).await?;
+        restrict_socket_permissions(self.config.mpv.socket.as_str());
+        let (evt_tx, evt_rx) = mpsc::unbounded_channel();
+        self.mpv = Mpv::connect(self.config.mpv.socket.as_str(), evt_tx);
+        self.mpv_child = child;
+        *events_rx = evt_rx;
+        self.paused = false;
+        let _ = self
+            .mpv
+            .cmd(json!(["set_property", "volume", self.volume]))
+            .await;
+        let _ = tx.send(CoreEvent::MpvRestarted);
+        Ok(())
+    }
     async fn poll_playback_finished(
         &mut self,
         tx: &mpsc::UnboundedSender<CoreEvent>,
@@ -554,6 +637,16 @@ impl Core {
             }
         }
         if is_playing {
+            if let Some(paused) = crate::mpv::parse_bool_opt(&self.mpv.get("pause").await?)
+                && paused != self.paused
+            {
+                self.paused = paused;
+                let _ = tx.send(if paused {
+                    CoreEvent::Paused
+                } else {
+                    CoreEvent::Resumed
+                });
+            }
             let position = crate::mpv::parse_number_opt(&self.mpv.get("time-pos").await?);
             let duration =
                 crate::mpv::parse_number_opt(&self.mpv.get("duration").await?).unwrap_or(0.0);
@@ -571,8 +664,8 @@ async fn plugin_search_query(plugins: Arc<Mutex<PluginManager>>, query: String) 
     let job = tokio::task::spawn_blocking(move || {
         plugins
             .lock()
-            .map(|plugins| plugins.transform_search_query(query.clone()))
-            .unwrap_or(query)
+            .unwrap_or_else(|e| e.into_inner())
+            .transform_search_query(query)
     });
     match tokio::time::timeout(crate::plugins::PLUGIN_TASK_TIMEOUT, job).await {
         Ok(Ok(query)) => query,
@@ -584,8 +677,8 @@ async fn plugin_search_results(plugins: Arc<Mutex<PluginManager>>, songs: Vec<So
     let job = tokio::task::spawn_blocking(move || {
         plugins
             .lock()
-            .map(|plugins| plugins.transform_search_results(songs.clone()))
-            .unwrap_or(songs)
+            .unwrap_or_else(|e| e.into_inner())
+            .transform_search_results(songs)
     });
     match tokio::time::timeout(crate::plugins::PLUGIN_TASK_TIMEOUT, job).await {
         Ok(Ok(songs)) => songs,
@@ -597,8 +690,8 @@ async fn plugin_song_start(plugins: Arc<Mutex<PluginManager>>, song: Song) -> So
     let job = tokio::task::spawn_blocking(move || {
         plugins
             .lock()
-            .map(|plugins| plugins.transform_song_start(song.clone()))
-            .unwrap_or(song)
+            .unwrap_or_else(|e| e.into_inner())
+            .transform_song_start(song)
     });
     match tokio::time::timeout(crate::plugins::PLUGIN_TASK_TIMEOUT, job).await {
         Ok(Ok(song)) => song,
@@ -608,12 +701,12 @@ async fn plugin_song_start(plugins: Arc<Mutex<PluginManager>>, song: Song) -> So
 fn spawn_play_pipeline(
     plugins: Arc<Mutex<PluginManager>>,
     cmd_tx: mpsc::UnboundedSender<CoreCmd>,
-) -> mpsc::UnboundedSender<Song> {
-    let (play_tx, mut play_rx) = mpsc::unbounded_channel::<Song>();
+) -> mpsc::UnboundedSender<(u64, Song)> {
+    let (play_tx, mut play_rx) = mpsc::unbounded_channel::<(u64, Song)>();
     tokio::spawn(async move {
-        while let Some(song) = play_rx.recv().await {
+        while let Some((seq, song)) = play_rx.recv().await {
             let song = plugin_song_start(Arc::clone(&plugins), song).await;
-            if cmd_tx.send(CoreCmd::HandlePlayReady(song)).is_err() {
+            if cmd_tx.send(CoreCmd::HandlePlayReady { seq, song }).is_err() {
                 break;
             }
         }
@@ -627,9 +720,12 @@ struct FlatSearch {
 }
 #[derive(Debug, Deserialize)]
 struct FlatEntry {
-    id: String,
-    title: String,
-    url: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
     webpage_url: Option<String>,
     #[serde(default)]
     uploader: Option<String>,
@@ -638,6 +734,62 @@ struct FlatEntry {
     #[serde(default)]
     ie_key: Option<String>,
 }
+fn spawn_mpv(config: &Config) -> Result<Child> {
+    crate::config::ensure_socket_parent(&config.mpv.socket);
+    let sonum_servers = crate::sonum::load_sonum_config().all_servers();
+    for server in sonum_servers.iter().filter(|s| s.token_over_plaintext()) {
+        log::warn!(
+            "Sonum api_token for '{}' is set with non-loopback host over plain http ({}); consider scheme = \"https\"",
+            server.display_name(),
+            server.base_url()
+        );
+    }
+    let mut mpv = Command::new("mpv");
+    mpv.arg("--idle")
+        .arg("--no-video")
+        .arg("--profile=high-quality")
+        .arg("--audio-display=no")
+        .arg("--volume=70")
+        .arg("--audio-client-name=rs-pug")
+        .arg(format!(
+            "--replaygain={}",
+            crate::config::mpv_replaygain(&config.general.replaygain_mode)
+        ))
+        .arg(format!(
+            "--gapless-audio={}",
+            if config.general.gapless { "yes" } else { "no" }
+        ))
+        .arg(format!("--input-ipc-server={}", config.mpv.socket));
+    let sonum_tokens: Vec<&str> = sonum_servers
+        .iter()
+        .filter_map(|s| s.api_token.as_deref())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if sonum_tokens.len() > 1 {
+        log::warn!("multiple Sonum servers define api_token; mpv streaming uses the first one");
+    }
+    if let Some(token) = sonum_tokens.first() {
+        mpv.arg(format!(
+            "--http-header-fields=Authorization: Bearer {token}"
+        ));
+    }
+    mpv.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| anyhow::anyhow!("failed to start mpv (is `mpv` installed?): {err}"))
+}
+
+fn restrict_socket_permissions(_path: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
 async fn wait_for_mpv_socket(socket: &str) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
@@ -669,6 +821,7 @@ async fn run_ytdlp_flat(needle: &str) -> Result<FlatSearch> {
         .arg("--dump-single-json")
         .arg("--")
         .arg(needle)
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|err| anyhow::anyhow!("failed to run yt-dlp (is `yt-dlp` installed?): {err}"))?;
@@ -678,7 +831,13 @@ async fn run_ytdlp_flat(needle: &str) -> Result<FlatSearch> {
             truncate_stderr(&output.stderr)
         );
     }
-    serde_json::from_slice(&output.stdout).context("failed parsing yt-dlp flat json output")
+    let mut parsed: FlatSearch =
+        serde_json::from_slice(&output.stdout).context("failed parsing yt-dlp flat json output")?;
+    // one partial entry must not sink the whole result list
+    parsed
+        .entries
+        .retain(|e| e.id.is_some() && e.title.is_some() && e.url.is_some());
+    Ok(parsed)
 }
 fn youtube_watch_url(id: &str) -> String {
     format!("https://www.youtube.com/watch?v={id}")
@@ -744,6 +903,7 @@ async fn transcode_audio(
         .arg("-c:a")
         .arg(codec)
         .arg(dest)
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|err| format!("failed to run ffmpeg (is `ffmpeg` installed?): {err}"))?;
@@ -814,6 +974,7 @@ async fn download_song(song: Song, path: String, format: &str) -> Result<String,
         .args(&args)
         .arg("--")
         .arg(&song.webpage_url)
+        .kill_on_drop(true)
         .output()
         .await;
     match result {
@@ -826,10 +987,12 @@ async fn download_song(song: Song, path: String, format: &str) -> Result<String,
     }
 }
 fn flat_entry_url(entry: &FlatEntry) -> String {
-    entry
-        .webpage_url
-        .clone()
-        .unwrap_or_else(|| entry.url.clone())
+    entry.webpage_url.clone().unwrap_or_else(|| {
+        entry
+            .url
+            .clone()
+            .unwrap_or_else(|| entry.id.clone().unwrap_or_default())
+    })
 }
 fn substitute_arg(arg: &str, query: &str, limit: u8) -> String {
     arg.replace("{query}", query)
@@ -870,7 +1033,7 @@ async fn run_command_source(
     let Some((program, args)) = substituted.split_first() else {
         anyhow::bail!("source '{name}': empty command");
     };
-    let child = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -879,20 +1042,67 @@ async fn run_command_source(
         .spawn()
         .map_err(|err| anyhow::anyhow!("source '{name}': failed to run command: {err}"))?;
     let timeout = Duration::from_secs(timeout_secs.max(1));
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| anyhow::anyhow!("source '{name}': command timed out after {timeout_secs}s"))?
-        .map_err(|err| anyhow::anyhow!("source '{name}': failed reading command output: {err}"))?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "source '{name}': command returned non-zero status: {}",
-            truncate_stderr(&output.stderr)
-        );
+    use tokio::io::AsyncReadExt as _;
+    let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill().await;
+        anyhow::bail!("source '{name}': command output pipes unavailable");
+    };
+    // drain stderr past the kept head, otherwise a chatty command blocks on a full pipe
+    let err_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < 8192 {
+                        let keep = (8192 - buf.len()).min(n);
+                        buf.extend_from_slice(&chunk[..keep]);
+                    }
+                }
+            }
+        }
+        buf
+    });
+    let mut out = Vec::new();
+    let read = tokio::time::timeout(timeout, async {
+        stdout
+            .take((COMMAND_STDOUT_CAP + 1) as u64)
+            .read_to_end(&mut out)
+            .await
+    })
+    .await;
+    match read {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            let _ = child.kill().await;
+            anyhow::bail!("source '{name}': failed reading command output: {err}");
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            anyhow::bail!("source '{name}': command timed out after {timeout_secs}s");
+        }
     }
-    if output.stdout.len() > COMMAND_STDOUT_CAP {
+    if out.len() > COMMAND_STDOUT_CAP {
+        let _ = child.kill().await;
         anyhow::bail!("source '{name}': command output exceeded 8 MiB");
     }
-    let songs: Vec<Song> = serde_json::from_slice(&output.stdout)
+    let status = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(err)) => anyhow::bail!("source '{name}': failed waiting for command: {err}"),
+        Err(_) => {
+            let _ = child.kill().await;
+            anyhow::bail!("source '{name}': command timed out after {timeout_secs}s");
+        }
+    };
+    let err_bytes = err_task.await.unwrap_or_default();
+    if !status.success() {
+        anyhow::bail!(
+            "source '{name}': command returned non-zero status: {}",
+            truncate_stderr(&err_bytes)
+        );
+    }
+    let songs: Vec<Song> = serde_json::from_slice(&out)
         .with_context(|| format!("source '{name}': invalid JSON from command"))?;
     Ok(filter_command_songs(songs, limit))
 }
@@ -912,7 +1122,10 @@ async fn perform_smart_queue(
         .into_iter()
         .find(|song| song.id != current.id && song.title != current.title);
     if let Some(next_song) = maybe_next {
-        let _ = cmd_tx.send(CoreCmd::Play(next_song));
+        let _ = cmd_tx.send(CoreCmd::SmartQueueDone {
+            for_id: current.id.clone(),
+            song: next_song,
+        });
         Ok(())
     } else {
         anyhow::bail!("smart queue: no similar song found")
@@ -947,9 +1160,9 @@ async fn search_single(
                 .into_iter()
                 .map(|e| {
                     Song {
-                        id: e.id.clone(),
-                        title: e.title,
-                        webpage_url: youtube_watch_url(&e.id),
+                        id: e.id.clone().unwrap_or_default(),
+                        title: e.title.clone().unwrap_or_default(),
+                        webpage_url: youtube_watch_url(e.id.as_deref().unwrap_or_default()),
                         uploader: e.uploader,
                         duration: None,
                         origin: None,
@@ -966,8 +1179,8 @@ async fn search_single(
                 .map(|e| {
                     let webpage_url = flat_entry_url(&e);
                     Song {
-                        id: e.id.clone(),
-                        title: e.title,
+                        id: e.id.clone().unwrap_or_default(),
+                        title: e.title.clone().unwrap_or_default(),
                         webpage_url,
                         uploader: e.uploader,
                         duration: None,
@@ -993,8 +1206,8 @@ async fn search_single(
                         .map(|e| {
                             let webpage_url = flat_entry_url(&e);
                             Song {
-                                id: e.id.clone(),
-                                title: e.title,
+                                id: e.id.clone().unwrap_or_default(),
+                                title: e.title.clone().unwrap_or_default(),
                                 webpage_url,
                                 uploader: e.uploader,
                                 duration: None,
@@ -1363,14 +1576,14 @@ async fn search_video_albums(
     let parsed = run_ytdlp_flat(&format!("{prefix}{limit}:{query} full album")).await?;
     let mut albums = Vec::new();
     for entry in parsed.entries {
-        if !is_full_album_title(&entry.title) {
+        if !is_full_album_title(entry.title.as_deref().unwrap_or_default()) {
             continue;
         }
         let artist = entry
             .uploader
             .clone()
             .unwrap_or_else(|| "Unknown Artist".to_string());
-        let name = entry.title.clone();
+        let name = entry.title.clone().unwrap_or_default();
         albums.push(crate::model::Album {
             name,
             artist: artist.clone(),
@@ -1399,7 +1612,7 @@ async fn search_youtube_playlist_albums(
             .uploader
             .clone()
             .unwrap_or_else(|| "Unknown Artist".to_string());
-        let name = entry.title.clone();
+        let name = entry.title.clone().unwrap_or_default();
         if !is_playlist_entry(&entry) {
             if !is_full_album_title(&name) {
                 continue;
@@ -1416,7 +1629,9 @@ async fn search_youtube_playlist_albums(
             name,
             artist,
             songs: Vec::new(),
-            playlist_url: Some(absolute_youtube_url(&entry.url)),
+            playlist_url: Some(absolute_youtube_url(
+                entry.url.as_deref().unwrap_or_default(),
+            )),
         });
     }
     Ok(albums)
@@ -1448,7 +1663,11 @@ fn is_full_album_title(title: &str) -> bool {
 }
 
 fn is_playlist_entry(entry: &FlatEntry) -> bool {
-    entry.ie_key.as_deref() == Some("YoutubeTab") || entry.url.contains("playlist?list=")
+    entry.ie_key.as_deref() == Some("YoutubeTab")
+        || entry
+            .url
+            .as_deref()
+            .is_some_and(|url| url.contains("playlist?list="))
 }
 
 fn absolute_youtube_url(url: &str) -> String {
@@ -1479,13 +1698,13 @@ fn flat_entry_to_song(entry: FlatEntry, youtube_style: bool, fallback_artist: &s
         .clone()
         .unwrap_or_else(|| fallback_artist.to_string());
     let webpage_url = if youtube_style {
-        youtube_watch_url(&entry.id)
+        youtube_watch_url(entry.id.as_deref().unwrap_or_default())
     } else {
         flat_entry_url(&entry)
     };
     Song {
-        id: entry.id,
-        title: entry.title,
+        id: entry.id.unwrap_or_default(),
+        title: entry.title.unwrap_or_default(),
         webpage_url,
         uploader: Some(artist),
         duration: entry.duration,
@@ -1497,15 +1716,7 @@ pub fn scan_local_library(config: &Config) -> Vec<LocalSong> {
     let mut seen_files = HashSet::new();
     let extensions = crate::utils::AUDIO_EXTENSIONS;
     for dir in &config.general.music_directories {
-        let path_str = if dir.starts_with('~') {
-            if let Ok(home) = std::env::var("HOME") {
-                dir.replacen('~', &home, 1)
-            } else {
-                dir.clone()
-            }
-        } else {
-            dir.clone()
-        };
+        let path_str = crate::utils::expand_tilde(dir);
         let path = std::path::Path::new(&path_str);
         if !path.exists() {
             continue;
@@ -1692,8 +1903,8 @@ mod tests {
             duration: None,
             origin: None,
         };
-        play_tx.send(song("a")).unwrap();
-        play_tx.send(song("b")).unwrap();
+        play_tx.send((1, song("a"))).unwrap();
+        play_tx.send((2, song("b"))).unwrap();
         let mut ids = Vec::new();
         for _ in 0..2 {
             let cmd = tokio::time::timeout(Duration::from_secs(5), cmd_rx.recv())
@@ -1701,7 +1912,10 @@ mod tests {
                 .expect("pipeline replies")
                 .expect("channel open");
             match cmd {
-                CoreCmd::HandlePlayReady(song) => ids.push(song.id),
+                CoreCmd::HandlePlayReady { seq, song } => {
+                    assert!(seq == 1 || seq == 2);
+                    ids.push(song.id);
+                }
                 _ => panic!("pipeline sends only play-ready commands"),
             }
         }
@@ -1715,6 +1929,19 @@ mod tests {
         assert_eq!(substitute_arg("{query}-{query}-{limit}", "a", 3), "a-a-3");
         assert_eq!(substitute_arg("plain", "a", 3), "plain");
     }
+    #[tokio::test]
+    async fn command_source_rejects_output_over_cap() {
+        let command = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "head -c 9000000 /dev/zero | tr '\\0' x".to_owned(),
+        ];
+        let err = run_command_source("big", &command, 10, 5, "q")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("exceeded 8 MiB"), "{err}");
+    }
+
     #[test]
     fn filter_command_songs_skips_empty_and_truncates() {
         let songs = vec![
@@ -1764,9 +1991,9 @@ mod tests {
     #[test]
     fn playlist_entries_detected_by_extractor_or_url() {
         let playlist = FlatEntry {
-            id: "PL123".to_owned(),
-            title: "Rust In Peace".to_owned(),
-            url: "https://www.youtube.com/playlist?list=PL123".to_owned(),
+            id: Some("PL123".to_owned()),
+            title: Some("Rust In Peace".to_owned()),
+            url: Some("https://www.youtube.com/playlist?list=PL123".to_owned()),
             webpage_url: None,
             uploader: None,
             duration: None,
@@ -1774,15 +2001,23 @@ mod tests {
         };
         assert!(is_playlist_entry(&playlist));
         let video = FlatEntry {
-            id: "FiFIGN5084Y".to_owned(),
-            title: "Holy Wars".to_owned(),
-            url: "FiFIGN5084Y".to_owned(),
+            id: Some("FiFIGN5084Y".to_owned()),
+            title: Some("Holy Wars".to_owned()),
+            url: Some("FiFIGN5084Y".to_owned()),
             webpage_url: None,
             uploader: None,
             duration: Some(397.0),
             ie_key: Some("Youtube".to_owned()),
         };
         assert!(!is_playlist_entry(&video));
+    }
+    #[test]
+    fn flat_search_tolerates_partial_entries() {
+        let raw = br#"{"entries":[{"id":"1","title":"a","url":"u"},{"id":null,"title":"b","url":"u"},{"title":"c"}]}"#;
+        let parsed: FlatSearch = serde_json::from_slice(raw).unwrap();
+        assert_eq!(parsed.entries.len(), 3);
+        assert!(parsed.entries[1].id.is_none());
+        assert!(parsed.entries[2].url.is_none());
     }
     #[test]
     fn full_album_title_matches_case_insensitive() {

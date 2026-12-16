@@ -225,7 +225,7 @@ fn draw_minimal_cover(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
     if let Some(proto) = &app.cover_protocol {
         let fitted = proto.0.size();
         let (iw, ih) = (fitted.width, fitted.height);
-        if iw > 0 && ih > 0 {
+        if iw > 0 && ih > 0 && iw <= area.width && ih <= area.height {
             let x = area.x + (area.width.saturating_sub(iw)) / 2;
             let y = area.y + (area.height.saturating_sub(ih)) / 2;
             let rect = Rect::new(x, y, iw.min(area.width), ih.min(area.height));
@@ -297,7 +297,12 @@ fn draw_minimal_spectrum(frame: &mut Frame, app: &App, pal: &Palette, area: Rect
 
 fn draw_minimal_progress(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, area: Rect) {
     let ratio = if app.playback_duration > 0.0 {
-        (app.playback_pos / app.playback_duration).clamp(0.0, 1.0)
+        let raw = app.playback_pos / app.playback_duration;
+        if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     } else {
         0.0
     };
@@ -330,21 +335,38 @@ fn draw_minimal_progress(frame: &mut Frame, app: &App, pal: &Palette, anim: Colo
     frame.render_widget(gauge, area);
 }
 
+fn text_width(s: &str) -> usize {
+    Line::from(s).width()
+}
+
+fn take_width(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        let mut next = out.clone();
+        next.push(c);
+        if text_width(&next) > max {
+            break;
+        }
+        out = next;
+    }
+    out
+}
+
 fn truncate_center(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
+    if text_width(s) <= max {
         return s.to_owned();
     }
     if max <= 1 {
         return "…".to_owned();
     }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    let mut out = take_width(s, max.saturating_sub(1));
     out.push('…');
     out
 }
 
 fn marquee(s: &str, max: usize, tick: u64) -> String {
     let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max {
+    if text_width(s) <= max {
         return s.to_owned();
     }
     if max <= 1 {
@@ -353,11 +375,12 @@ fn marquee(s: &str, max: usize, tick: u64) -> String {
     let gap = 3;
     let total = chars.len() + gap;
     let off = (tick as usize / 6) % total;
-    let mut out = String::new();
+    let mut window = String::new();
     for i in 0..max.saturating_sub(1) {
         let idx = (off + i) % total;
-        out.push(if idx < chars.len() { chars[idx] } else { ' ' });
+        window.push(if idx < chars.len() { chars[idx] } else { ' ' });
     }
+    let mut out = take_width(&window, max.saturating_sub(1));
     out.push('…');
     out
 }
@@ -504,6 +527,17 @@ mod tests {
         let later = marquee(title, 12, 60);
         assert_eq!(later.chars().count(), 12);
         assert_ne!(first, later, "text advances with ticks");
+    }
+
+    #[test]
+    fn marquee_and_truncate_respect_display_width() {
+        let wide = "日本語テスト日本語テスト";
+        let scrolled = marquee(wide, 10, 0);
+        assert!(Line::from(scrolled.as_str()).width() <= 10);
+        assert!(scrolled.ends_with('…'));
+        let cut = truncate_center(wide, 10);
+        assert!(Line::from(cut.as_str()).width() <= 10);
+        assert!(cut.ends_with('…'));
     }
 
     #[test]

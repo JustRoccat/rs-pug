@@ -114,12 +114,14 @@ impl Worker {
             self.sock = None;
             return;
         }
-        match read_frame(sock).await {
-            Ok((_, reply)) => {
+        match tokio::time::timeout(Duration::from_secs(5), read_frame(sock)).await {
+            Ok(Ok((1, reply)))
+                if reply.get("cmd").and_then(|c| c.as_str()) == Some("SET_ACTIVITY") =>
+            {
                 log::debug!("discord reply: {reply}");
                 self.sent = Some(key);
             }
-            Err(_) => {
+            _ => {
                 log::debug!("discord presence update failed");
                 self.sock = None;
             }
@@ -341,7 +343,9 @@ async fn run_loop(
         sent: None,
         sock: None,
         nonce: 0,
-        last_attempt: std::time::Instant::now() - Duration::from_secs(RETRY_SECS),
+        last_attempt: std::time::Instant::now()
+            .checked_sub(Duration::from_secs(RETRY_SECS))
+            .unwrap_or_else(std::time::Instant::now),
         art_cache: HashMap::new(),
     };
     let mut refresh = tokio::time::interval(Duration::from_secs(REFRESH_SECS));
@@ -609,7 +613,10 @@ async fn connect(client_id: &str) -> std::io::Result<UnixStream> {
             Ok(mut sock) => {
                 let hello = serde_json::json!({"v": 1, "client_id": client_id});
                 if write_frame(&mut sock, 0, &hello).await.is_ok()
-                    && read_frame(&mut sock).await.is_ok()
+                    && matches!(
+                        tokio::time::timeout(Duration::from_secs(5), read_frame(&mut sock)).await,
+                        Ok(Ok((0, _)))
+                    )
                 {
                     log::info!("discord rich presence connected ({})", path.display());
                     return Ok(sock);

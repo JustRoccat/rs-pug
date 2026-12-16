@@ -9,6 +9,7 @@ const USER_AGENT: &str = "rs-pug/1.2.0 (+https://github.com/JustRoccat/rs-pug)";
 const BODY_CAP: usize = 512 << 10;
 const DURATION_SLACK_SECS: i64 = 8;
 
+#[derive(Clone)]
 struct Query {
     title: String,
     artist: String,
@@ -54,29 +55,34 @@ pub fn fetch_online_lyrics(song: &Song) -> Option<Lyrics> {
         deezer_fetch,
         lrclib_fetch,
     ];
-    let results: Vec<std::sync::Mutex<Option<Lyrics>>> = (0..fetchers.len())
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
-    std::thread::scope(|scope| {
-        for (index, fetch) in fetchers.into_iter().enumerate() {
-            let slot = &results[index];
-            let lookup = &query;
-            scope.spawn(move || {
-                if let Some(found) = fetch(lookup)
-                    && let Ok(mut slot) = slot.lock()
-                {
-                    *slot = Some(found);
-                }
-            });
+    let total = fetchers.len();
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Option<Lyrics>)>();
+    for (index, fetch) in fetchers.into_iter().enumerate() {
+        let thread_tx = tx.clone();
+        let fallback_tx = tx.clone();
+        let query = query.clone();
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let _ = thread_tx.send((index, fetch(&query)));
+        });
+        if spawned.is_err() {
+            let _ = fallback_tx.send((index, None));
         }
-    });
-    let results: Vec<Option<Lyrics>> = results
-        .into_iter()
-        .map(|slot| {
-            slot.into_inner()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        })
-        .collect();
+    }
+    drop(tx);
+    // a slow provider must not hold lyrics hostage once another one answered
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut results: Vec<Option<Lyrics>> = vec![None; total];
+    let mut received = 0usize;
+    while received < total {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok((index, found)) => {
+                results[index] = found;
+                received += 1;
+            }
+            Err(_) => break,
+        }
+    }
     if let Some(found) = pick_best(&results) {
         return Some(found);
     }
@@ -104,10 +110,11 @@ fn searchable(text: &str) -> String {
             .map(|i| after + i);
         match close {
             Some(end) => {
+                let close_len = rest[end..].chars().next().map_or(0, |c| c.len_utf8());
                 out.push(' ');
                 out.push_str(&rest[..open]);
                 out.push(' ');
-                rest = &rest[end + 1..];
+                rest = &rest[end + close_len..];
             }
             None => break,
         }
@@ -140,7 +147,10 @@ fn matches_duration(want: f64, got: i64) -> bool {
     if !want.is_finite() || want <= 0.0 || got <= 0 {
         return true;
     }
-    ((want + 0.5).floor() as i64 - got).abs() <= DURATION_SLACK_SECS
+    ((want + 0.5).floor() as i64)
+        .saturating_sub(got)
+        .saturating_abs()
+        <= DURATION_SLACK_SECS
 }
 
 fn get_json<T: for<'de> Deserialize<'de>>(
@@ -180,7 +190,13 @@ fn get_bytes(url: &str, params: &[(&str, String)], timeout: Duration) -> Option<
     if resp.status() != 200 {
         return None;
     }
-    let body = resp.body_mut().read_to_vec().ok()?;
+    use std::io::Read as _;
+    let mut body = Vec::new();
+    resp.body_mut()
+        .as_reader()
+        .take(BODY_CAP as u64 + 1)
+        .read_to_end(&mut body)
+        .ok()?;
     if body.is_empty() || body.len() > BODY_CAP {
         return None;
     }
@@ -293,7 +309,7 @@ fn lrclib_fetch(query: &Query) -> Option<Lyrics> {
         let gap = if query.seconds() == 0 {
             0
         } else {
-            (query.seconds() - secs).abs()
+            query.seconds().saturating_sub(secs).saturating_abs()
         };
         if best.is_none_or(|(_, best_gap, best_tier)| (tier, -gap) > (best_tier, -best_gap)) {
             best = Some((record, gap, tier));
@@ -532,7 +548,7 @@ fn netease_fetch(query: &Query) -> Option<Lyrics> {
         let gap = if query.seconds() == 0 {
             0
         } else {
-            (query.seconds() - secs).abs()
+            query.seconds().saturating_sub(secs).saturating_abs()
         };
         if best.is_none_or(|(_, best_gap)| gap < best_gap) {
             best = Some((song.id, gap));
@@ -576,7 +592,9 @@ fn parse_yrc_lines(raw: &str) -> Vec<(f64, String)> {
         let Some(open) = row.find(']') else {
             continue;
         };
-        let header = &row[1..open.min(row.len().saturating_sub(0))];
+        let Some(header) = row.get(1..open) else {
+            continue;
+        };
         let (start_ms, _) = header.split_once(',').unwrap_or((header, ""));
         let Ok(start_ms) = start_ms.trim().parse::<i64>() else {
             continue;
@@ -719,7 +737,7 @@ fn lrcred_fetch(query: &Query) -> Option<Lyrics> {
             let gap = if query.seconds() == 0 {
                 0
             } else {
-                (query.seconds() - secs).abs()
+                query.seconds().saturating_sub(secs).saturating_abs()
             };
             if best.as_ref().is_none_or(|(_, best_gap)| gap < *best_gap) {
                 best = Some((isrc, gap));
@@ -781,14 +799,20 @@ fn parse_ttml_lines(doc: &[u8]) -> Option<(Vec<(f64, String)>, String)> {
     let mut plain = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("<p") {
-        let open_end = rest[start..].find('>')? + start;
+        let Some(open_end) = rest[start..].find('>').map(|i| i + start) else {
+            break;
+        };
         let open = &rest[start..=open_end];
         if open.contains("x-translation") || open.contains("x-transliteration") {
-            let close = rest[open_end..].find("</p>")? + open_end;
+            let Some(close) = rest[open_end..].find("</p>").map(|i| i + open_end) else {
+                break;
+            };
             rest = &rest[close + 4..];
             continue;
         }
-        let close = rest[open_end..].find("</p>")? + open_end;
+        let Some(close) = rest[open_end..].find("</p>").map(|i| i + open_end) else {
+            break;
+        };
         let body = &rest[open_end + 1..close];
         let line = strip_tags(body);
         let line = decode_entities(&line);
@@ -927,6 +951,13 @@ mod tests {
     }
 
     #[test]
+    fn searchable_drops_fullwidth_brackets() {
+        assert_eq!(searchable("Song （Live）"), "song");
+        assert_eq!(searchable("Song 【Live】"), "song");
+        assert_eq!(searchable("A（B）C【D】E"), "a c e");
+    }
+
+    #[test]
     fn track_match_needs_title_and_artist() {
         let q = query();
         assert!(matches_track(&q, "Get Lucky", &["Daft Punk"]));
@@ -951,6 +982,24 @@ mod tests {
     }
 
     #[test]
+    fn ttml_unclosed_trailing_paragraph_keeps_parsed_lines() {
+        let doc = r#"<tt><body><div><p begin="1.0">Hello</p><p begin="5.0"/></div></body></tt>"#;
+        let (lines, plain) = parse_ttml_lines(doc.as_bytes()).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(plain, "Hello");
+        let truncated = r#"<tt><p begin="1.0">Hello</p><p begin="5.0"#;
+        let (lines, _) = parse_ttml_lines(truncated.as_bytes()).unwrap();
+        assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn matches_duration_survives_extreme_values() {
+        // non-positive got means unknown duration and matches by design
+        assert!(matches_duration(248.0, i64::MIN));
+        assert!(!matches_duration(248.0, i64::MAX));
+    }
+
+    #[test]
     fn ttml_paragraphs_become_lines() {
         let doc = r#"<tt><body><div><p begin="1.0">Hello</p><p begin="5.0"><span>Wo</span>rld</p></div></body></tt>"#;
         let (lines, _) = parse_ttml_lines(doc.as_bytes()).unwrap();
@@ -964,6 +1013,14 @@ mod tests {
         let lines = parse_yrc_lines(yrc);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].1, "One three");
+    }
+
+    #[test]
+    fn yrc_lines_skip_malformed_headers() {
+        let yrc = "ł]123,456]skip\n]broken\n[1000,500](1000,400,0)real\n";
+        let lines = parse_yrc_lines(yrc);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].1, "real");
     }
 
     #[test]

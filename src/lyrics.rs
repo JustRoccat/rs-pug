@@ -89,14 +89,21 @@ fn fetch_sonum_lyrics(song: &Song) -> Option<Lyrics> {
 
 fn fetch_local_lyrics(song: &Song) -> Option<Lyrics> {
     let path = crate::cover::local_path_for(song)?;
-    if let Some(lrc_path) = sibling_lrc(&path) {
-        if let Ok(raw) = std::fs::read_to_string(&lrc_path) {
-            if let Some(parsed) = parse_lrc(&raw) {
-                return Some(parsed);
-            }
-        }
+    if let Some(lrc_path) = sibling_lrc(&path)
+        && let Some(raw) = read_capped_text(&lrc_path, 1024 * 1024)
+        && let Some(parsed) = parse_lrc(&raw)
+    {
+        return Some(parsed);
     }
     embedded_lyrics(&path)
+}
+
+fn read_capped_text(path: &Path, cap: usize) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut raw = String::new();
+    file.take(cap as u64).read_to_string(&mut raw).ok()?;
+    Some(raw)
 }
 
 fn sibling_lrc(path: &Path) -> Option<PathBuf> {
@@ -188,18 +195,18 @@ fn collect_stamps(line: &str) -> Vec<f64> {
 
 fn strip_stamps(line: &str) -> String {
     let mut out = String::new();
-    let mut i = 0;
-    let bytes = line.as_bytes();
-    while i < bytes.len() {
-        if bytes[i] == b'[' {
-            if let Some(end) = line[i..].find(']') {
-                i += end + 1;
-                continue;
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        match rest[open..].find(']') {
+            Some(end) => rest = &rest[open + end + 1..],
+            None => {
+                out.push_str(&rest[open..]);
+                return out;
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
     }
+    out.push_str(rest);
     out
 }
 
@@ -217,7 +224,12 @@ fn parse_stamp(raw: &str) -> Option<f64> {
     } else {
         rest.parse().ok()?
     };
-    if minutes < 0.0 || seconds < 0.0 || seconds >= 100.0 {
+    if !minutes.is_finite()
+        || !seconds.is_finite()
+        || minutes < 0.0
+        || seconds < 0.0
+        || seconds >= 100.0
+    {
         return None;
     }
     Some(minutes * 60.0 + seconds)
@@ -257,6 +269,25 @@ mod tests {
     fn lrc_supports_multiple_stamps() {
         let parsed = parse_lrc("[00:10.00][00:20.00] Repeat").expect("parsed");
         assert_eq!(parsed.lines.len(), 2);
+    }
+    #[test]
+    fn lrc_keeps_non_ascii_text() {
+        let parsed =
+            parse_lrc("[00:10.00] Zażółć gęślą jaźń\n[00:20.00] 日本語テスト 🎵").expect("parsed");
+        assert_eq!(parsed.lines[0].1, "Zażółć gęślą jaźń");
+        assert_eq!(parsed.lines[1].1, "日本語テスト 🎵");
+        let plain = parse_lrc("Zażółć gęślą jaźń").expect("parsed");
+        assert_eq!(plain.text.as_deref(), Some("Zażółć gęślą jaźń"));
+        let unclosed = parse_lrc("[00:10.00] tekst [bez zamknięcia").expect("parsed");
+        assert_eq!(unclosed.lines[0].1, "tekst [bez zamknięcia");
+    }
+    #[test]
+    fn lrc_rejects_non_finite_stamps() {
+        let parsed =
+            parse_lrc("[NaN:00.00] bad\n[00:01.00] ok\n[00:inf] also bad").expect("parsed");
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.lines[0].1, "ok");
+        assert!(parsed.lines[0].0.is_finite());
     }
     #[test]
     fn lrc_rejects_empty() {

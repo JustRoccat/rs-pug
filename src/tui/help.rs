@@ -87,11 +87,20 @@ pub(super) fn draw_custom_sections(
     };
     let count = sections.len() as u16;
     let each_width = (area.width / count.max(1)).max(1);
+    let mut left_x = area.x;
+    let mut right_end = area.x + area.width;
     for (idx, section) in sections.iter().enumerate() {
         let width = section.width.unwrap_or(each_width).min(area.width);
         let x = match position {
-            "right" => area.x + area.width.saturating_sub(width),
-            "left" => area.x,
+            "right" => {
+                right_end = right_end.saturating_sub(width);
+                right_end.max(area.x)
+            }
+            "left" => {
+                let x = left_x;
+                left_x = left_x.saturating_add(width);
+                x
+            }
             _ => area.x + (idx as u16).saturating_mul(each_width),
         };
         let section_area = Rect::new(

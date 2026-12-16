@@ -281,6 +281,10 @@ pub fn update_local_library_window(app: &mut App) {
             app.local.window = window;
             app.local.offset = offset;
             app.local.total = total;
+            app.local.selected_song = app
+                .local
+                .selected_song
+                .min(app.local.total.saturating_sub(1));
         }
     }
 }

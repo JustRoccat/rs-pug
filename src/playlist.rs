@@ -34,6 +34,16 @@ pub fn save_playlists(app: &mut App) {
         app.set_flash(format!("Failed to save playlists: {err}"), 5);
     }
 }
+pub fn fresh_playlist_name(app: &App) -> String {
+    let mut n = app.playlists.playlists.len() + 1;
+    loop {
+        let name = format!("Playlist {n}");
+        if !app.playlists.playlists.iter().any(|p| p.name == name) {
+            return name;
+        }
+        n += 1;
+    }
+}
 pub fn create_empty_playlist(app: &mut App, name: &str) {
     app.playlists.playlists.push(Playlist {
         name: name.to_owned(),
@@ -123,7 +133,7 @@ pub fn execute_context_action(
             match index {
                 0 => add_to_selected_playlist(app, song),
                 1 => {
-                    let name = format!("Playlist {}", app.playlists.playlists.len() + 1);
+                    let name = fresh_playlist_name(app);
                     add_to_named_playlist(app, song, &name);
                 }
                 2 => remove_selected_queue_song(app),
@@ -133,7 +143,7 @@ pub fn execute_context_action(
             match index {
                 0 => add_to_selected_playlist(app, song),
                 1 => {
-                    let name = format!("Playlist {}", app.playlists.playlists.len() + 1);
+                    let name = fresh_playlist_name(app);
                     add_to_named_playlist(app, song, &name);
                 }
                 2 => {

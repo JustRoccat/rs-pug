@@ -70,15 +70,7 @@ pub fn bulk_queue_marked_local(app: &mut App, cmd_tx: &mpsc::UnboundedSender<Cor
     queue_songs(app, cmd_tx, songs);
 }
 
-pub fn queue_play_next(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>, song: Song) {
-    let was_idle = app.current_song.is_none() && app.queue.is_empty();
-    if was_idle {
-        app.queue.push_back(song.clone());
-        app.selected_queue = 0;
-        let _ = cmd_tx.send(CoreCmd::Play(song));
-        app.set_flash("Playing next", 2);
-        return;
-    }
+pub fn insert_after_current(app: &mut App, song: Song) -> usize {
     let pos = app
         .current_song
         .as_ref()
@@ -87,6 +79,20 @@ pub fn queue_play_next(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>, s
         .unwrap_or(1)
         .min(app.queue.len());
     app.queue.insert(pos, song);
+    pos
+}
+
+pub fn queue_play_next(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>, song: Song) {
+    let was_idle = app.current_song.is_none() && app.queue.is_empty();
+    if was_idle {
+        app.queue.push_back(song.clone());
+        app.selected_queue = 0;
+        app.current_queue_pos = Some(0);
+        let _ = cmd_tx.send(CoreCmd::Play(song));
+        app.set_flash("Playing next", 2);
+        return;
+    }
+    let pos = insert_after_current(app, song);
     app.set_flash(format!("Queued next: {}", app.queue[pos].title), 2);
 }
 
@@ -134,6 +140,7 @@ fn queue_songs(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>, songs: Ve
         app.queue.push_back(song.clone());
         added += 1;
         if was_idle && added == 1 {
+            app.current_queue_pos = Some(app.queue.len() - 1);
             let _ = cmd_tx.send(CoreCmd::Play(song));
         }
     }

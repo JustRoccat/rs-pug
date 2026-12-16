@@ -5,28 +5,31 @@ pub fn natural_compare(a: &str, b: &str) -> std::cmp::Ordering {
         match (a_chars.peek(), b_chars.peek()) {
             (Some(&a_char), Some(&b_char)) => {
                 if a_char.is_ascii_digit() && b_char.is_ascii_digit() {
-                    let mut a_num = 0u64;
+                    let mut a_digits = String::new();
                     while let Some(&c) = a_chars.peek() {
                         if !c.is_ascii_digit() {
                             break;
                         }
-                        a_num = a_num
-                            .saturating_mul(10)
-                            .saturating_add(c.to_digit(10).unwrap_or(0) as u64);
+                        a_digits.push(c);
                         a_chars.next();
                     }
-                    let mut b_num = 0u64;
+                    let mut b_digits = String::new();
                     while let Some(&c) = b_chars.peek() {
                         if !c.is_ascii_digit() {
                             break;
                         }
-                        b_num = b_num
-                            .saturating_mul(10)
-                            .saturating_add(c.to_digit(10).unwrap_or(0) as u64);
+                        b_digits.push(c);
                         b_chars.next();
                     }
-                    if a_num != b_num {
-                        return a_num.cmp(&b_num);
+                    // compare by significant length, then lexicographically: no overflow at any run length
+                    let a_trim = a_digits.trim_start_matches('0');
+                    let b_trim = b_digits.trim_start_matches('0');
+                    let ord = a_trim
+                        .len()
+                        .cmp(&b_trim.len())
+                        .then_with(|| a_trim.cmp(b_trim));
+                    if ord != std::cmp::Ordering::Equal {
+                        return ord;
                     }
                 } else {
                     if a_char != b_char {
@@ -42,15 +45,20 @@ pub fn natural_compare(a: &str, b: &str) -> std::cmp::Ordering {
         }
     }
 }
+pub fn is_local_song_id(id: &str) -> bool {
+    (id.contains('/') || id.contains('\\'))
+        && !id.starts_with("http://")
+        && !id.starts_with("https://")
+}
+
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "opus", "m4a"];
 pub fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix('~') {
-        match std::env::var("HOME") {
-            Ok(home) => format!("{home}{rest}"),
-            Err(_) => path.to_owned(),
-        }
-    } else {
-        path.to_owned()
+    if path != "~" && !path.starts_with("~/") {
+        return path.to_owned();
+    }
+    match std::env::var("HOME") {
+        Ok(home) => format!("{home}{}", &path[1..]),
+        Err(_) => path.to_owned(),
     }
 }
 #[cfg(test)]
@@ -66,6 +74,27 @@ mod tests {
     fn expand_tilde_leaves_plain_paths_alone() {
         assert_eq!(expand_tilde("/home/you/Music"), "/home/you/Music");
         assert_eq!(expand_tilde("relative/dir"), "relative/dir");
+        assert_eq!(expand_tilde("~Music"), "~Music");
+        assert_eq!(expand_tilde("~other/Music"), "~other/Music");
+    }
+    #[test]
+    fn natural_compare_handles_huge_digit_runs() {
+        assert_eq!(
+            natural_compare("a10000000000000000000000002", "a10000000000000000000000010"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            natural_compare("a10000000000000000000000010", "a10000000000000000000000002"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            natural_compare("track01", "track1"),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            natural_compare("track2", "track10"),
+            std::cmp::Ordering::Less
+        );
     }
     #[test]
     fn expand_tilde_resolves_home_prefix() {

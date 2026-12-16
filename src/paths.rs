@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 pub fn config_home() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        let trimmed = dir.trim().to_owned();
-        if !trimmed.is_empty() {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() && std::path::Path::new(trimmed).is_absolute() {
             return PathBuf::from(trimmed);
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
+        let home = home.trim();
+        if !home.is_empty() && std::path::Path::new(home).is_absolute() {
             return PathBuf::from(home).join(".config");
         }
     }

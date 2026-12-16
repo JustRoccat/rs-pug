@@ -24,14 +24,23 @@ struct Req {
 
 pub struct Mpv {
     req_tx: mpsc::UnboundedSender<Req>,
+    timeout: Duration,
 }
 
 impl Mpv {
     pub fn connect(path: &str, event_tx: mpsc::UnboundedSender<MpvEvent>) -> Self {
+        Self::connect_with_timeout(path, event_tx, Duration::from_secs(CMD_TIMEOUT_SECS))
+    }
+
+    fn connect_with_timeout(
+        path: &str,
+        event_tx: mpsc::UnboundedSender<MpvEvent>,
+        timeout: Duration,
+    ) -> Self {
         let (req_tx, req_rx) = mpsc::unbounded_channel();
         let path = path.to_owned();
         tokio::spawn(async move { conn_loop(&path, req_rx, event_tx).await });
-        Self { req_tx }
+        Self { req_tx, timeout }
     }
 
     async fn roundtrip(&self, payload: Value) -> Result<Value> {
@@ -39,7 +48,7 @@ impl Mpv {
         self.req_tx
             .send(Req { payload, done })
             .map_err(|_| anyhow::anyhow!("mpv task gone"))?;
-        let resp = timeout(Duration::from_secs(CMD_TIMEOUT_SECS), rx)
+        let resp = timeout(self.timeout, rx)
             .await
             .map_err(|_| anyhow::anyhow!("mpv response timeout"))?
             .map_err(|_| anyhow::anyhow!("mpv connection lost"))??;
@@ -94,6 +103,9 @@ async fn serve(
         tokio::select! {
             req = rx.recv() => {
                 let Some(req) = req else { return };
+                if req.done.is_closed() {
+                    continue;
+                }
                 let mut raw = serde_json::to_vec(&req.payload).unwrap_or_default();
                 raw.push(b'\n');
                 if writer.write_all(&raw).await.is_err() {
@@ -114,8 +126,11 @@ async fn serve(
                     Ok(v) => v,
                     Err(_) => continue,
                 };
-                if let Some(event) = mpv_event(&parsed) {
-                    let _ = event_tx.send(event);
+                // unsolicited events are not replies; consuming one as a reply shifts every later answer
+                if parsed.get("event").is_some() {
+                    if let Some(event) = mpv_event(&parsed) {
+                        let _ = event_tx.send(event);
+                    }
                 } else if let Some(done) = pending.pop_front() {
                     let _ = done.send(Ok(parsed));
                 }
@@ -144,6 +159,10 @@ fn mpv_event(parsed: &Value) -> Option<MpvEvent> {
 
 pub fn parse_bool(data: &Value) -> Result<bool> {
     data.as_bool().context("mpv: expected bool property")
+}
+
+pub fn parse_bool_opt(data: &Value) -> Option<bool> {
+    data.as_bool()
 }
 
 pub fn parse_number_opt(data: &Value) -> Option<f64> {
@@ -251,6 +270,67 @@ mod tests {
                 reason: "error".to_owned()
             }
         );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unsolicited_event_does_not_consume_reply() {
+        let path = sock("evt-before-reply");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            lines.next_line().await.unwrap().unwrap();
+            writer
+                .write_all(b"{\"event\":\"start-file\"}\n")
+                .await
+                .unwrap();
+            writer
+                .write_all(b"{\"error\":\"success\"}\n")
+                .await
+                .unwrap();
+            lines.next_line().await.unwrap().unwrap();
+            writer
+                .write_all(b"{\"data\":42.0,\"error\":\"success\"}\n")
+                .await
+                .unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (evt_tx, _evt_rx) = mpsc::unbounded_channel();
+        let mpv = Mpv::connect(&path, evt_tx);
+        mpv.cmd(json!(["cycle", "pause"])).await.unwrap();
+        assert_eq!(mpv.get("volume").await.unwrap(), json!(42.0));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn timed_out_request_is_not_executed_on_reconnect() {
+        let path = sock("stale-req");
+        let _ = std::fs::remove_file(&path);
+        let (evt_tx, _evt_rx) = mpsc::unbounded_channel();
+        let mpv = Mpv::connect_with_timeout(&path, evt_tx, Duration::from_millis(200));
+        assert!(mpv.cmd(json!(["cycle", "pause"])).await.is_err());
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            assert!(
+                timeout(Duration::from_millis(800), lines.next_line())
+                    .await
+                    .is_err(),
+                "stale request was executed"
+            );
+            lines.next_line().await.unwrap().unwrap();
+            writer
+                .write_all(b"{\"error\":\"success\"}\n")
+                .await
+                .unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        mpv.cmd(json!(["cycle", "mute"])).await.unwrap();
         server.await.unwrap();
     }
 

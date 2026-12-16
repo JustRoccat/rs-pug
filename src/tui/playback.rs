@@ -111,7 +111,12 @@ pub(super) fn draw_now_playing(
 }
 pub(super) fn draw_progress(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, area: Rect) {
     let ratio = if app.playback_duration > 0.0 {
-        (app.playback_pos / app.playback_duration).clamp(0.0, 1.0)
+        let raw = app.playback_pos / app.playback_duration;
+        if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     } else {
         0.0
     };

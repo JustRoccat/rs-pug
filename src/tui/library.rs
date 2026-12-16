@@ -371,7 +371,7 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
         if app.local.view_mode == crate::model::LocalViewMode::Flat {
             build_local_song_list(
                 &app.local.window,
-                app.local.selected_song,
+                app.local.selected_song.saturating_sub(app.local.offset),
                 focused,
                 pal,
                 anim,
@@ -520,21 +520,63 @@ fn draw_results_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
         }
     };
     let mut state = ListState::default();
+    // injected rows sit above the real items, expanded children between headers:
+    // the widget index must count rendered rows, not logical ordinals
+    let inject_top = if app.plugin_ui.allow_lua_ui_changes {
+        app.plugin_ui.inject.results_top.len()
+    } else {
+        0
+    };
     let selected_idx = match app.active_tab {
-        Tab::Options => app.options_index,
-        Tab::Library => app.playlists.selected_playlist,
-        Tab::Albums => app.albums.selected_result,
+        Tab::Options => inject_top + app.options_index,
+        Tab::Library => {
+            inject_top
+                + app
+                    .playlists
+                    .playlists
+                    .iter()
+                    .enumerate()
+                    .take(app.playlists.selected_playlist)
+                    .map(|(idx, playlist)| {
+                        1 + if app.playlists.expanded.get(idx).copied().unwrap_or(false) {
+                            playlist.songs.len()
+                        } else {
+                            0
+                        }
+                    })
+                    .sum::<usize>()
+        }
+        Tab::Albums => {
+            inject_top
+                + app
+                    .albums
+                    .results
+                    .iter()
+                    .enumerate()
+                    .take(app.albums.selected_result)
+                    .map(|(idx, album)| {
+                        1 + if app.albums.expanded.get(idx).copied().unwrap_or(false) {
+                            album.songs.len()
+                        } else {
+                            0
+                        }
+                    })
+                    .sum::<usize>()
+        }
         Tab::Lyrics => {
-            crate::lyrics::current_line_index(&app.lyrics.lines, app.playback_pos).unwrap_or(0)
+            inject_top
+                + crate::lyrics::current_line_index(&app.lyrics.lines, app.playback_pos)
+                    .unwrap_or(0)
         }
         Tab::Local => {
-            if app.local.view_mode == crate::model::LocalViewMode::Flat {
-                app.local.selected_song
-            } else {
-                app.local.selected_nav_idx
-            }
+            inject_top
+                + if app.local.view_mode == crate::model::LocalViewMode::Flat {
+                    app.local.selected_song.saturating_sub(app.local.offset)
+                } else {
+                    app.local.selected_nav_idx
+                }
         }
-        _ => app.search.selected_result,
+        _ => inject_top + app.search.selected_result,
     };
     state.select(Some(selected_idx));
     let list = List::new(items)

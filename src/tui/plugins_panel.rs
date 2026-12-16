@@ -61,6 +61,7 @@ fn overlay_area(
     lines: &[Line],
     size: Rect,
     y: u16,
+    bottom_offset: u16,
 ) -> Option<Rect> {
     let max_lines = panel.height.unwrap_or(10).clamp(1, 20) as usize;
     let shown = lines.len().clamp(1, max_lines) as u16;
@@ -88,13 +89,16 @@ fn overlay_area(
         _ => size.x + size.width.saturating_sub(w + 1),
     };
     let y = match panel.position.as_deref().unwrap_or("top_right") {
-        "bottom_right" | "bottom_left" => size.y + size.height.saturating_sub(h + 1),
+        "bottom_right" | "bottom_left" => size
+            .y
+            .saturating_add(size.height.saturating_sub(h + 1 + bottom_offset)),
         _ => y,
     };
     Some(Rect::new(x, y, w, h))
 }
 fn draw_overlay_panels(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, size: Rect) {
     let mut y = size.y + 1;
+    let mut bottom_offset = 0u16;
     for panel in app
         .plugin_ui
         .panels
@@ -102,7 +106,7 @@ fn draw_overlay_panels(frame: &mut Frame, app: &App, pal: &Palette, anim: Color,
         .filter(|p| p.target == Some(crate::plugins::PluginPanelTarget::Overlay))
     {
         let item_lines = panel_rows(panel, pal);
-        let Some(area) = overlay_area(panel, &item_lines, size, y) else {
+        let Some(area) = overlay_area(panel, &item_lines, size, y, bottom_offset) else {
             continue;
         };
         let max_lines = panel.height.unwrap_or(10).clamp(1, 20) as usize;
@@ -124,6 +128,7 @@ fn draw_overlay_panels(frame: &mut Frame, app: &App, pal: &Palette, anim: Color,
         if panel.position.as_deref() == Some("bottom_right")
             || panel.position.as_deref() == Some("bottom_left")
         {
+            bottom_offset = bottom_offset.saturating_add(area.height + 1);
             continue;
         }
         y = y.saturating_add(area.height + 1);
@@ -151,7 +156,7 @@ fn draw_edge_panels(
         .iter()
         .filter(|p| p.target == Some(target.clone()))
         .collect();
-    if panels.is_empty() {
+    if panels.is_empty() || size.width < 10 {
         return;
     }
     let mut y = if header {
@@ -165,7 +170,7 @@ fn draw_edge_panels(
         if h > size.height {
             continue;
         }
-        let w = panel.width.unwrap_or(size.width).min(size.width).max(10);
+        let w = panel.width.unwrap_or(size.width).min(size.width);
         let area = if header {
             let area = Rect::new(size.x, y, w, h.min(size.height.saturating_sub(y - size.y)));
             y = y.saturating_add(h);

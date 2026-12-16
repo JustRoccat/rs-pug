@@ -695,6 +695,9 @@ pub fn load_config_with_diagnostics() -> (Config, Option<String>, Option<PathBuf
     let paths = config_paths();
     let mut warning: Option<String> = None;
     for path in &paths {
+        if !path.is_file() {
+            continue;
+        }
         let raw = match fs::read_to_string(path) {
             Ok(raw) => raw,
             Err(_) => continue,
@@ -761,16 +764,32 @@ fn collect_search_warnings(raw: &str, cfg: &mut Config) -> Vec<String> {
 }
 pub fn save_config(config: &Config) {
     let path = user_config_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if let Some(parent) = path.parent()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        log::warn!("create config dir {}: {err}", parent.display());
+        return;
     }
-    if let Ok(raw) = toml::to_string_pretty(config) {
-        let _ = fs::write(path, raw);
+    let Ok(raw) = toml::to_string_pretty(config) else {
+        log::warn!("serialize config for {} failed", path.display());
+        return;
+    };
+    // write-then-rename so a crash mid-save cannot truncate the config
+    let tmp = path.with_extension("toml.tmp");
+    if let Err(err) = fs::write(&tmp, raw) {
+        log::warn!("write config {}: {err}", tmp.display());
+        return;
+    }
+    if let Err(err) = fs::rename(&tmp, &path) {
+        log::warn!("replace config {}: {err}", path.display());
+        let _ = fs::remove_file(&tmp);
     }
 }
 pub fn config_paths() -> Vec<PathBuf> {
-    let mut paths = vec![PathBuf::from("rs-pug.toml"), PathBuf::from("pug.toml")];
-    paths.push(user_config_path());
+    // user config first: a config dropped into an untrusted directory must not win
+    let mut paths = vec![user_config_path()];
+    paths.push(PathBuf::from("rs-pug.toml"));
+    paths.push(PathBuf::from("pug.toml"));
     paths
 }
 fn user_config_path() -> PathBuf {
@@ -979,8 +998,17 @@ pub fn get_available_themes() -> Vec<String> {
 }
 pub fn load_palette(theme: &Theme) -> Palette {
     let theme_name = theme_to_str(theme);
-    let path = crate::paths::rs_pug_dir().join(format!("themes/{theme_name}.json"));
-    if let Ok(raw) = fs::read_to_string(path) {
+    // keep the lookup inside the themes dir even for names like ../../etc/x
+    let safe_name = std::path::Path::new(&theme_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dark");
+    let path = crate::paths::rs_pug_dir()
+        .join("themes")
+        .join(format!("{safe_name}.json"));
+    if path.is_file()
+        && let Ok(raw) = fs::read_to_string(path)
+    {
         if let Ok(pal) = serde_json::from_str::<Palette>(&raw) {
             return pal;
         }

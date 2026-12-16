@@ -54,29 +54,48 @@ impl Storage {
         let playlist_path = Self::json_path("playlists.json");
         let recent_path = Self::json_path("recently_played.json");
         let mut local_library = Vec::new();
-        if let Ok(raw) = fs::read_to_string(&local_path) {
+        let mut local_parsed = false;
+        if local_path.is_file()
+            && let Ok(raw) = fs::read_to_string(&local_path)
+        {
             if let Ok(data) = serde_json::from_str::<Vec<LocalSong>>(&raw) {
                 local_library = data;
+                local_parsed = true;
             }
         }
         let mut playlists = Vec::new();
-        if let Ok(raw) = fs::read_to_string(&playlist_path) {
+        let mut playlists_parsed = false;
+        if playlist_path.is_file()
+            && let Ok(raw) = fs::read_to_string(&playlist_path)
+        {
             if let Ok(data) = serde_json::from_str::<Vec<Playlist>>(&raw) {
                 playlists = data;
+                playlists_parsed = true;
             }
         }
         let mut recently_played = Vec::new();
-        if let Ok(raw) = fs::read_to_string(&recent_path) {
+        let mut recent_parsed = false;
+        if recent_path.is_file()
+            && let Ok(raw) = fs::read_to_string(&recent_path)
+        {
             if let Ok(data) = serde_json::from_str::<Vec<Song>>(&raw) {
                 recently_played = data;
+                recent_parsed = true;
             }
         }
         if !local_library.is_empty() || !playlists.is_empty() || !recently_played.is_empty() {
             db.migrate_from_json(local_library, playlists, recently_played)
                 .map_err(|e| e.to_string())?;
-            let _ = fs::remove_file(Self::json_path("local_library.json"));
-            let _ = fs::remove_file(Self::json_path("playlists.json"));
-            let _ = fs::remove_file(Self::json_path("recently_played.json"));
+            // only files that actually parsed may be deleted; a malformed one stays for repair
+            if local_parsed {
+                let _ = fs::remove_file(&local_path);
+            }
+            if playlists_parsed {
+                let _ = fs::remove_file(&playlist_path);
+            }
+            if recent_parsed {
+                let _ = fs::remove_file(&recent_path);
+            }
         }
         Ok(())
     }
@@ -183,7 +202,9 @@ impl Storage {
     }
     fn migrate_last_scanned_dirs(db: &mut DbStorage) {
         let path = Self::json_path("last_scanned_dirs.json");
-        if let Ok(raw) = fs::read_to_string(&path) {
+        if path.is_file()
+            && let Ok(raw) = fs::read_to_string(&path)
+        {
             if let Ok(data) = serde_json::from_str::<Vec<String>>(&raw) {
                 let _ = db.save_last_scanned_dirs(&data);
                 let _ = fs::remove_file(path);
@@ -195,6 +216,9 @@ impl Storage {
     }
     pub fn import_playlist_from_default(&self) -> Result<crate::model::Playlist, String> {
         let path = Self::json_path("import_playlist.json");
+        if path.exists() && !path.is_file() {
+            return Err("import_playlist.json is not a regular file".to_owned());
+        }
         if !path.exists() {
             let template = crate::model::Playlist {
                 name: "Imported".to_string(),
@@ -215,7 +239,25 @@ impl Storage {
         fs::create_dir_all(&exports_dir).map_err(|e| e.to_string())?;
         let sanitized_name = playlist.name.replace(|c: char| !c.is_alphanumeric(), "_");
         let filename = format!("{}.json", sanitized_name);
-        let path = exports_dir.join(filename);
+        let mut path = exports_dir.join(filename);
+        if path.is_file() {
+            // different playlists can sanitize to the same filename; keep both
+            let clash = fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<crate::model::Playlist>(&raw).ok())
+                .is_some_and(|old| old.name != playlist.name);
+            if clash {
+                let mut counter = 2;
+                loop {
+                    let candidate = exports_dir.join(format!("{sanitized_name}_{counter}.json"));
+                    if !candidate.exists() {
+                        path = candidate;
+                        break;
+                    }
+                    counter += 1;
+                }
+            }
+        }
         let raw = serde_json::to_string_pretty(playlist).map_err(|e| e.to_string())?;
         fs::write(&path, raw).map_err(|e| e.to_string())?;
         Ok(path)

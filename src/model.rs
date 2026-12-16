@@ -474,6 +474,7 @@ pub struct App {
     pub queue: std::collections::VecDeque<Song>,
     pub selected_queue: usize,
     pub current_song: Option<Song>,
+    pub current_queue_pos: Option<usize>,
     pub flash_message: String,
     pub flash_until: std::time::Instant,
     pub volume: u8,
@@ -481,6 +482,7 @@ pub struct App {
     pub playback_pos: f64,
     pub playback_duration: f64,
     pub playback_speed: f32,
+    pub repeat_failures: u32,
     pub multi_select: std::collections::HashSet<String>,
     pub palette_open: bool,
     pub palette_query: String,
@@ -572,6 +574,7 @@ impl App {
             queue: std::collections::VecDeque::new(),
             selected_queue: 0,
             current_song: None,
+            current_queue_pos: None,
             flash_message: "Press / to search YouTube".to_owned(),
             flash_until: std::time::Instant::now() + std::time::Duration::from_secs(4),
             volume: 70,
@@ -579,6 +582,7 @@ impl App {
             playback_pos: 0.0,
             playback_duration: 0.0,
             playback_speed: 1.0,
+            repeat_failures: 0,
             multi_select: std::collections::HashSet::new(),
             palette_open: false,
             palette_query: String::new(),
@@ -639,7 +643,8 @@ impl App {
     }
     pub fn set_flash(&mut self, msg: impl Into<String>, seconds: u64) {
         self.flash_message = msg.into();
-        self.flash_until = Instant::now() + Duration::from_secs(seconds);
+        // unclamped seconds from plugins can overflow Instant and abort the process
+        self.flash_until = Instant::now() + Duration::from_secs(seconds.min(3600));
     }
     pub fn toggle_minimal(&mut self) {
         self.minimal = !self.minimal;
@@ -664,8 +669,18 @@ impl App {
     }
     pub fn toggle_visualizer_source(&mut self) {
         self.show_fft = !self.show_fft;
-        if self.show_fft && self.fft_state.is_none() {
-            self.fft_state = Some(crate::fft::start_fft_monitor());
+        if self.show_fft {
+            let restart = match self.fft_state.as_ref() {
+                None => true,
+                Some(state) => state.lock().map(|s| s.stopped).unwrap_or(true),
+            };
+            if restart {
+                self.fft_state = Some(crate::fft::start_fft_monitor());
+            }
+        } else if let Some(state) = self.fft_state.as_ref()
+            && let Ok(mut guard) = state.lock()
+        {
+            guard.stopped = true;
         }
         self.set_flash(
             format!(

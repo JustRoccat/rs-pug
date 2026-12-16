@@ -14,11 +14,6 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
             app.search.results = songs;
             app.search.selected_result = 0;
             app.focus = Focus::Results;
-            app.player_state = if app.current_song.is_some() {
-                PlayerState::Playing
-            } else {
-                PlayerState::Idle
-            };
             app.set_flash(format!("Loaded {} result(s)", app.search.results.len()), 4);
             None
         }
@@ -31,11 +26,6 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
             app.albums.expanded.clear();
             crate::playlist::ensure_album_state(app);
             app.focus = Focus::Results;
-            app.player_state = if app.current_song.is_some() {
-                PlayerState::Playing
-            } else {
-                PlayerState::Idle
-            };
             app.set_flash(
                 format!("Loaded {} album result(s)", app.albums.results.len()),
                 4,
@@ -43,12 +33,10 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
             None
         }
         CoreEvent::SearchFailed(msg) => {
-            app.player_state = PlayerState::Idle;
             app.set_flash(msg, 6);
             None
         }
         CoreEvent::AlbumSearchFailed(msg) => {
-            app.player_state = PlayerState::Idle;
             app.set_flash(msg, 6);
             None
         }
@@ -76,6 +64,7 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
                 }
                 if let Some(first) = app.queue.front().cloned() {
                     app.selected_queue = 0;
+                    app.current_queue_pos = Some(0);
                     return Some(CoreCmd::Play(first));
                 }
             }
@@ -89,6 +78,12 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
             None
         }
         CoreEvent::Started(song) => {
+            if app
+                .current_queue_pos
+                .is_none_or(|pos| app.queue.get(pos).is_none_or(|s| s.id != song.id))
+            {
+                app.current_queue_pos = app.queue.iter().position(|s| s.id == song.id);
+            }
             app.current_song = Some(song.clone());
             app.lyrics.key.clear();
             app.lyrics.lines.clear();
@@ -103,9 +98,13 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
                 let _ = app.recently_played.pop_back();
             }
             let history: Vec<_> = app.recently_played.iter().cloned().collect();
-            let _ = app.storage.save_recently_played(&history);
-            if song.id.contains('/') || song.id.contains('\\') {
-                let _ = app.storage.record_local_play(&song.id);
+            if let Err(err) = app.storage.save_recently_played(&history) {
+                log::warn!("save recently played: {err}");
+            }
+            if crate::utils::is_local_song_id(&song.id) {
+                if let Err(err) = app.storage.record_local_play(&song.id) {
+                    log::warn!("record local play: {err}");
+                }
             }
             persist_session(app);
             app.set_flash(format!("Now playing: {} ({})", song.title, song.id), 4);
@@ -116,7 +115,11 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
             song,
             label,
         } => {
-            if let Some(pos) = app.queue.iter().position(|s| s.id == old_id) {
+            let pos = match app.current_queue_pos {
+                Some(pos) if app.queue.get(pos).is_some_and(|s| s.id == old_id) => Some(pos),
+                _ => app.queue.iter().position(|s| s.id == old_id),
+            };
+            if let Some(pos) = pos {
                 app.queue[pos] = song.clone();
             }
             persist_session(app);
@@ -124,51 +127,88 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
             None
         }
         CoreEvent::Paused => {
-            app.player_state = if app.player_state == PlayerState::Paused {
-                PlayerState::Playing
-            } else {
-                PlayerState::Paused
-            };
-            app.set_flash("Toggled pause", 2);
+            if app.current_song.is_some() {
+                app.player_state = PlayerState::Paused;
+                app.set_flash("Paused", 2);
+            }
             None
         }
         CoreEvent::Resumed => {
-            app.player_state = PlayerState::Playing;
+            if app.current_song.is_some() {
+                app.player_state = PlayerState::Playing;
+            }
             None
         }
+        CoreEvent::Stopped => {
+            app.player_state = PlayerState::Idle;
+            app.playback_pos = 0.0;
+            app.set_flash("Stopped", 2);
+            None
+        }
+        CoreEvent::MpvRestarted => {
+            app.set_flash("mpv restarted", 4);
+            let bands = if app.eq.enabled {
+                app.eq.bands
+            } else {
+                [0.0; 10]
+            };
+            let filter = crate::audio::build_af(bands, app.opt_audio_normalize, app.opt_fade_secs);
+            Some(CoreCmd::RawMpv(serde_json::json!([
+                "set_property",
+                "af",
+                filter
+            ])))
+        }
         CoreEvent::TrackFinished => {
-            if app.repeat_mode == RepeatMode::One {
-                if let Some(song) = app.current_song.clone() {
+            if app.repeat_mode == RepeatMode::One
+                && let Some(song) = app.current_song.clone()
+            {
+                // a track dying instantly every time must not replay forever
+                if app.playback_pos < 5.0 {
+                    app.repeat_failures += 1;
+                } else {
+                    app.repeat_failures = 0;
+                }
+                if app.repeat_failures < 3 {
                     return Some(CoreCmd::Play(song));
                 }
+                app.repeat_failures = 0;
             }
-            let next_song = if let Some(current) = app.current_song.as_ref() {
-                if let Some(pos) = app.queue.iter().position(|s| s.id == current.id) {
-                    app.queue.remove(pos);
-                    app.queue.get(pos).cloned().or_else(|| {
-                        if app.repeat_mode == RepeatMode::All {
-                            app.queue.front().cloned()
-                        } else {
-                            None
+            let found_pos =
+                app.current_song
+                    .as_ref()
+                    .and_then(|current| match app.current_queue_pos {
+                        Some(pos) if app.queue.get(pos).is_some_and(|s| s.id == current.id) => {
+                            Some(pos)
                         }
-                    })
-                } else {
-                    app.queue.front().cloned()
+                        _ => app.queue.iter().position(|s| s.id == current.id),
+                    });
+            let (next_song, next_pos) = match found_pos {
+                Some(pos) => {
+                    app.queue.remove(pos);
+                    match app.queue.get(pos) {
+                        Some(next) => (Some(next.clone()), Some(pos)),
+                        None if app.repeat_mode == RepeatMode::All => (
+                            app.queue.front().cloned(),
+                            (!app.queue.is_empty()).then_some(0),
+                        ),
+                        None => (None, None),
+                    }
                 }
-            } else {
-                app.queue.front().cloned()
+                None => (
+                    app.queue.front().cloned(),
+                    (!app.queue.is_empty()).then_some(0),
+                ),
             };
             persist_session(app);
             if let Some(next_song) = next_song {
-                app.selected_queue = app
-                    .queue
-                    .iter()
-                    .position(|s| s.id == next_song.id)
-                    .unwrap_or(0);
+                app.selected_queue = next_pos.unwrap_or(0);
+                app.current_queue_pos = next_pos;
                 app.set_flash(format!("Autoplay next: {}", next_song.title), 3);
                 Some(CoreCmd::Play(next_song))
             } else {
                 app.current_song = None;
+                app.current_queue_pos = None;
                 app.player_state = PlayerState::Idle;
                 app.playback_pos = 0.0;
                 app.playback_duration = 0.0;
@@ -178,6 +218,9 @@ pub fn apply_event(app: &mut App, event: CoreEvent) -> Option<CoreCmd> {
         }
         CoreEvent::Progress { position, duration } => {
             app.playback_pos = position;
+            if position >= 5.0 {
+                app.repeat_failures = 0;
+            }
             app.playback_duration = duration;
             if app.last_session_save.elapsed() > std::time::Duration::from_secs(30) {
                 persist_session(app);
@@ -350,6 +393,7 @@ pub fn apply_plugin_dispatch(
     if let Some(index) = dispatch.ui.play_queue_index {
         if let Some(song) = app.queue.get(index).cloned() {
             app.selected_queue = index.min(app.queue.len().saturating_sub(1));
+            app.current_queue_pos = Some(index);
             let _ = cmd_tx.send(CoreCmd::Play(song));
         }
     }
@@ -498,6 +542,15 @@ pub fn plugin_event_from_core_event(event: &CoreEvent) -> PluginEvent {
             position: None,
             duration: None,
         },
+        CoreEvent::Stopped => PluginEvent {
+            kind: "event".to_owned(),
+            message: None,
+            value: None,
+            detail: Some("stopped".to_owned()),
+            song: None,
+            position: None,
+            duration: None,
+        },
         CoreEvent::VolumeChanged(volume) => PluginEvent {
             kind: "event".to_owned(),
             message: None,
@@ -560,7 +613,9 @@ pub fn parse_repeat_mode(raw: &str) -> Option<RepeatMode> {
 fn persist_session(app: &mut App) {
     app.last_session_save = std::time::Instant::now();
     let session = app.session_state();
-    let _ = app.storage.save_session(&session);
+    if let Err(err) = app.storage.save_session(&session) {
+        log::warn!("save session: {err}");
+    }
 }
 pub fn persist_session_now(app: &mut App) {
     persist_session(app);
@@ -937,6 +992,7 @@ mod tests {
             (CoreEvent::Paused, "paused"),
             (CoreEvent::Resumed, "resumed"),
             (CoreEvent::TrackFinished, "track_finished"),
+            (CoreEvent::Stopped, "stopped"),
             (CoreEvent::VolumeChanged(42), "volume_changed"),
             (CoreEvent::MuteChanged(true), "mute_changed"),
         ] {
@@ -960,6 +1016,108 @@ mod tests {
         assert_eq!(started.kind, "started");
         assert_eq!(started.detail.as_deref(), Some("started"));
         assert!(started.song.is_some());
+    }
+
+    #[test]
+    fn search_outcomes_keep_player_state() {
+        let (mut app, _dir) = test_app();
+        app.current_song = Some(test_song("a"));
+        app.player_state = PlayerState::Paused;
+        apply_event(&mut app, CoreEvent::SearchDone(vec![test_song("b")]));
+        assert_eq!(app.player_state, PlayerState::Paused);
+        app.player_state = PlayerState::Playing;
+        apply_event(&mut app, CoreEvent::SearchFailed("boom".to_owned()));
+        assert_eq!(app.player_state, PlayerState::Playing);
+        apply_event(&mut app, CoreEvent::AlbumSearchDone(vec![]));
+        assert_eq!(app.player_state, PlayerState::Playing);
+        apply_event(&mut app, CoreEvent::AlbumSearchFailed("boom".to_owned()));
+        assert_eq!(app.player_state, PlayerState::Playing);
+    }
+
+    #[test]
+    fn pause_events_set_state_instead_of_toggling() {
+        let (mut app, _dir) = test_app();
+        apply_event(&mut app, CoreEvent::Resumed);
+        assert_eq!(app.player_state, PlayerState::Idle);
+        app.current_song = Some(test_song("a"));
+        app.player_state = PlayerState::Playing;
+        apply_event(&mut app, CoreEvent::Paused);
+        assert_eq!(app.player_state, PlayerState::Paused);
+        apply_event(&mut app, CoreEvent::Paused);
+        assert_eq!(app.player_state, PlayerState::Paused);
+        apply_event(&mut app, CoreEvent::Resumed);
+        assert_eq!(app.player_state, PlayerState::Playing);
+    }
+
+    #[test]
+    fn stopped_keeps_queue_and_current_song() {
+        let (mut app, _dir) = test_app();
+        app.queue.push_back(test_song("a"));
+        app.queue.push_back(test_song("b"));
+        app.current_song = Some(test_song("a"));
+        app.player_state = PlayerState::Playing;
+        app.playback_pos = 42.0;
+        let cmd = apply_event(&mut app, CoreEvent::Stopped);
+        assert!(cmd.is_none());
+        assert_eq!(app.player_state, PlayerState::Idle);
+        assert_eq!(app.current_song.as_ref().map(|s| s.id.as_str()), Some("a"));
+        assert_eq!(app.queue.len(), 2);
+        assert_eq!(app.playback_pos, 0.0);
+    }
+
+    #[test]
+    fn track_finished_removes_the_playing_duplicate_copy() {
+        let (mut app, _dir) = test_app();
+        app.queue.push_back(test_song("a"));
+        app.queue.push_back(test_song("b"));
+        app.queue.push_back(test_song("a"));
+        app.current_song = Some(test_song("a"));
+        app.current_queue_pos = Some(2);
+        app.playback_pos = 30.0;
+        let cmd = apply_event(&mut app, CoreEvent::TrackFinished);
+        assert!(cmd.is_none());
+        let ids: Vec<&str> = app.queue.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b"]);
+        assert_eq!(app.current_queue_pos, None);
+    }
+
+    #[test]
+    fn started_derives_queue_pos_when_unset() {
+        let (mut app, _dir) = test_app();
+        app.queue.push_back(test_song("b"));
+        app.queue.push_back(test_song("a"));
+        app.queue.push_back(test_song("a"));
+        apply_event(&mut app, CoreEvent::Started(test_song("a")));
+        assert_eq!(app.current_queue_pos, Some(1));
+    }
+
+    #[test]
+    fn repeat_one_stops_replaying_instantly_failing_track() {
+        let (mut app, _dir) = test_app();
+        app.repeat_mode = RepeatMode::One;
+        app.queue.push_back(test_song("a"));
+        app.queue.push_back(test_song("b"));
+        app.current_song = Some(test_song("a"));
+        app.playback_pos = 0.5;
+        for _ in 0..2 {
+            let cmd = apply_event(&mut app, CoreEvent::TrackFinished);
+            assert!(matches!(cmd, Some(CoreCmd::Play(s)) if s.id == "a"));
+        }
+        let cmd = apply_event(&mut app, CoreEvent::TrackFinished);
+        assert!(matches!(cmd, Some(CoreCmd::Play(s)) if s.id == "b"));
+        app.current_song = Some(test_song("a"));
+        app.playback_pos = 0.5;
+        apply_event(&mut app, CoreEvent::TrackFinished);
+        apply_event(
+            &mut app,
+            CoreEvent::Progress {
+                position: 30.0,
+                duration: 60.0,
+            },
+        );
+        app.playback_pos = 0.5;
+        let cmd = apply_event(&mut app, CoreEvent::TrackFinished);
+        assert!(matches!(cmd, Some(CoreCmd::Play(s)) if s.id == "a"));
     }
 
     #[test]

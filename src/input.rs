@@ -422,7 +422,7 @@ pub fn handle_native_key_event(
             let _ = cmd_tx.send(CoreCmd::VolumeUp);
         }
         KeyCode::Char('a') if app.active_tab == Tab::Library => {
-            let name = format!("Playlist {}", app.playlists.playlists.len() + 1);
+            let name = playlist::fresh_playlist_name(app);
             playlist::create_empty_playlist(app, &name);
             playlist::save_playlists(app);
             app.set_flash(format!("Created {name}"), 3);
@@ -828,8 +828,9 @@ pub fn handle_native_key_event(
                 }
                 Focus::Results if app.active_tab == Tab::Discover => {
                     if let Some(song) = app.current_selection().cloned() {
-                        app.queue.push_back(song.clone());
-                        app.selected_queue = app.queue.len().saturating_sub(1);
+                        let pos = extras::insert_after_current(app, song.clone());
+                        app.selected_queue = pos;
+                        app.current_queue_pos = Some(pos);
                         let _ = cmd_tx.send(CoreCmd::Play(song));
                     }
                 }
@@ -843,6 +844,7 @@ pub fn handle_native_key_event(
                             app.queue.push_back(s.clone());
                         }
                         if let Some(first) = app.queue.front().cloned() {
+                            app.current_queue_pos = Some(0);
                             let _ = cmd_tx.send(CoreCmd::Play(first));
                         }
                     }
@@ -856,6 +858,7 @@ pub fn handle_native_key_event(
                             app.queue.push_back(s.clone());
                         }
                         if let Some(first) = app.queue.front().cloned() {
+                            app.current_queue_pos = Some(0);
                             let _ = cmd_tx.send(CoreCmd::Play(first));
                         }
                     }
@@ -876,6 +879,7 @@ pub fn handle_native_key_event(
                                 }
                                 if let Some(song) = app.queue.front().cloned() {
                                     app.selected_queue = 0;
+                                    app.current_queue_pos = Some(0);
                                     let _ = cmd_tx.send(CoreCmd::Play(song));
                                 }
                             }
@@ -893,6 +897,7 @@ pub fn handle_native_key_event(
                                 }
                                 if let Some(song) = app.queue.front().cloned() {
                                     app.selected_queue = 0;
+                                    app.current_queue_pos = Some(0);
                                     let _ = cmd_tx.send(CoreCmd::Play(song));
                                 }
                             }
@@ -901,6 +906,7 @@ pub fn handle_native_key_event(
                         if app.selected_queue < app.queue.len() {
                             app.queue.rotate_left(app.selected_queue);
                             app.selected_queue = 0;
+                            app.current_queue_pos = Some(0);
                         }
                         let _ = cmd_tx.send(CoreCmd::Play(song));
                     }
@@ -921,8 +927,9 @@ pub fn handle_native_key_event(
                                 .get(app.local.selected_song.saturating_sub(app.local.offset))
                             {
                                 let song = Song::from(ls);
-                                app.queue.push_back(song.clone());
-                                app.selected_queue = app.queue.len().saturating_sub(1);
+                                let pos = extras::insert_after_current(app, song.clone());
+                                app.selected_queue = pos;
+                                app.current_queue_pos = Some(pos);
                                 let _ = cmd_tx.send(CoreCmd::Play(song));
                             }
                         } else {
@@ -945,8 +952,9 @@ pub fn handle_native_key_event(
                                 ui_helpers::LocalNavItems::Songs(songs) => {
                                     if let Some(ls) = songs.get(app.local.selected_nav_idx) {
                                         let song = Song::from(*ls);
-                                        app.queue.push_back(song.clone());
-                                        app.selected_queue = app.queue.len().saturating_sub(1);
+                                        let pos = extras::insert_after_current(app, song.clone());
+                                        app.selected_queue = pos;
+                                        app.current_queue_pos = Some(pos);
                                         let _ = cmd_tx.send(CoreCmd::Play(song));
                                     }
                                 }
@@ -1075,7 +1083,7 @@ pub fn handle_native_key_event(
             0 => {
                 toggle_search_source(app, cmd_tx);
             }
-            1 => app.opt_search_limit = (app.opt_search_limit + 1).min(50),
+            1 => app.opt_search_limit = app.opt_search_limit.saturating_add(1).min(50),
             2 => app.opt_socket = crate::config::MpvConfig::default().socket,
             5 => {
                 app.opt_theme = ui_helpers::next_theme(app.opt_theme.clone());
@@ -1388,6 +1396,8 @@ fn request_album_expand(
 fn context_menu_len(app: &App) -> usize {
     if app.active_tab == Tab::Library && app.focus == Focus::Results {
         2
+    } else if app.active_tab == Tab::Local {
+        3
     } else {
         5
     }

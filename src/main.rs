@@ -49,21 +49,24 @@ use plugins::{
 };
 use storage::Storage;
 enum PluginTaskResult {
-    UiConfig(PluginUiConfig),
+    UiConfig(Option<PluginUiConfig>),
     UiUpdate {
         state: PluginUiState,
-        layout: plugins::PluginLayoutConfig,
+        layout: Option<plugins::PluginLayoutConfig>,
     },
     UiSurface {
         state: PluginUiState,
-        tabs: Vec<PluginTab>,
-        panels: Vec<PluginPanel>,
-        sections: PluginUiSections,
-        inject: PluginUiInject,
+        surface: Option<(
+            Vec<PluginTab>,
+            Vec<PluginPanel>,
+            PluginUiSections,
+            PluginUiInject,
+        )>,
     },
     EventDispatch(PluginDispatch),
     KeyDispatch {
         key: KeyEvent,
+        state: PluginUiState,
         dispatch: PluginDispatch,
     },
     PluginsReloaded,
@@ -199,11 +202,24 @@ async fn main() -> Result<()> {
         mpris::MprisServer::start(config.general.mpris_enabled).await;
     let discord =
         discord::DiscordClient::start(config.discord.enabled, config.discord.client_id.clone());
-    let core = Core::new(config.clone(), Arc::clone(&plugin_manager)).await?;
+    let core = match Core::new(config.clone(), Arc::clone(&plugin_manager)).await {
+        Ok(core) => core,
+        Err(err) => {
+            terminal::restore_terminal(terminal)?;
+            return Err(err);
+        }
+    };
     tokio::spawn(core.run(cmd_rx, evt_tx.clone(), cmd_tx.clone()));
     let ipc_cmd_tx = cmd_tx.clone();
     tokio::spawn(async move {
         config::ensure_socket_parent(&ipc_sock_path);
+        if tokio::net::UnixStream::connect(&ipc_sock_path)
+            .await
+            .is_ok()
+        {
+            log::error!("another rs-pug instance owns IPC socket at {ipc_sock_path}");
+            return;
+        }
         let _ = std::fs::remove_file(&ipc_sock_path);
         let listener = match tokio::net::UnixListener::bind(&ipc_sock_path) {
             Ok(listener) => {
@@ -232,6 +248,7 @@ async fn main() -> Result<()> {
                         let (read, _) = stream.split();
                         let mut reader = BufReader::new(read);
                         let mut pending = Vec::new();
+                        let mut line_count = 0usize;
                         loop {
                             let line = match read_ipc_line(&mut reader, &mut pending).await {
                                 Ok(Some(line)) => line,
@@ -241,6 +258,11 @@ async fn main() -> Result<()> {
                                     break;
                                 }
                             };
+                            line_count += 1;
+                            if line_count > 1000 {
+                                log::warn!("IPC client exceeded line limit, dropping connection");
+                                break;
+                            }
                             let cmd = line.trim();
                             if cmd == "TOGGLE_PAUSE" {
                                 let _ = tx.send(CoreCmd::TogglePause);
@@ -366,8 +388,13 @@ async fn main() -> Result<()> {
     let mut queued_plugin_keys = VecDeque::new();
     let mut last_ui_state: Option<PluginUiState> = None;
     let mut last_ui_surface_state: Option<PluginUiState> = None;
-    let mut last_cover_build = Instant::now() - Duration::from_secs(60);
+    let mut last_cover_build = Instant::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
     let mut proto_inflight: Option<(String, crate::cover::CoverBackend, u16, u16, u16, u16)> = None;
+    let mut run_error: Option<anyhow::Error> = None;
+    let mut cover_inflight = 0usize;
+    let mut lyrics_inflight = 0usize;
     loop {
         while let Ok(hr) = hr_result_rx.try_recv() {
             let mut should_reload_plugins = hr.plugins_changed;
@@ -447,7 +474,11 @@ async fn main() -> Result<()> {
                     actions::dispatch(&mut app, &cmd_tx, actions::Action::Prev);
                 }
                 mpris::MprisAction::Play => {
-                    if app.player_state != model::PlayerState::Playing {
+                    if app.player_state == model::PlayerState::Idle
+                        && let Some(song) = app.current_song.clone()
+                    {
+                        let _ = cmd_tx.send(CoreCmd::Play(song));
+                    } else if app.player_state != model::PlayerState::Playing {
                         let _ = cmd_tx.send(CoreCmd::TogglePause);
                     }
                 }
@@ -457,10 +488,16 @@ async fn main() -> Result<()> {
                     }
                 }
                 mpris::MprisAction::PlayPause => {
-                    let _ = cmd_tx.send(CoreCmd::TogglePause);
+                    if app.player_state == model::PlayerState::Idle
+                        && let Some(song) = app.current_song.clone()
+                    {
+                        let _ = cmd_tx.send(CoreCmd::Play(song));
+                    } else {
+                        let _ = cmd_tx.send(CoreCmd::TogglePause);
+                    }
                 }
                 mpris::MprisAction::Stop => {
-                    let _ = cmd_tx.send(CoreCmd::RawMpv(serde_json::json!(["stop"])));
+                    let _ = cmd_tx.send(CoreCmd::Stop);
                 }
                 mpris::MprisAction::SeekRelative(offset_micros) => {
                     let seconds = (offset_micros as f64 / 1_000_000.0).round() as i32;
@@ -503,25 +540,23 @@ async fn main() -> Result<()> {
         while let Ok(result) = plugin_rx.try_recv() {
             match result {
                 PluginTaskResult::UiConfig(config) => {
-                    events::apply_ui_config(&mut app, config);
+                    if let Some(config) = config {
+                        events::apply_ui_config(&mut app, config);
+                    }
                     startup_ui_config_done = true;
                     last_ui_state = None;
                     last_ui_surface_state = None;
                 }
                 PluginTaskResult::UiUpdate { state, layout } => {
-                    if state == PluginUiState::from_app(&app) {
+                    if state == PluginUiState::from_app(&app)
+                        && let Some(layout) = layout
+                    {
                         events::apply_layout_config(&mut app, layout);
                         last_ui_state = Some(state);
                     }
                     ui_update_pending = false;
                 }
-                PluginTaskResult::UiSurface {
-                    state,
-                    tabs,
-                    panels,
-                    sections,
-                    inject,
-                } => {
+                PluginTaskResult::UiSurface { state, surface } => {
                     if state.active_plugin_tab.is_some()
                         && app.plugin_ui.pending_plugin_tab == state.active_plugin_tab
                     {
@@ -529,7 +564,9 @@ async fn main() -> Result<()> {
                         app.active_tab = Tab::Options;
                         app.plugin_ui.active_custom_tab = None;
                     }
-                    if state == PluginUiState::from_app(&app) {
+                    if state == PluginUiState::from_app(&app)
+                        && let Some((tabs, panels, sections, inject)) = surface
+                    {
                         app.plugin_ui.tabs = tabs;
                         if let Some(active) = app.plugin_ui.active_tab.clone() {
                             if !app.plugin_ui.tabs.iter().any(|t| t.id == active) {
@@ -550,9 +587,14 @@ async fn main() -> Result<()> {
                     last_ui_state = None;
                     last_ui_surface_state = None;
                 }
-                PluginTaskResult::KeyDispatch { key, dispatch } => {
+                PluginTaskResult::KeyDispatch {
+                    key,
+                    state,
+                    dispatch,
+                } => {
                     key_hook_pending = false;
-                    if !events::apply_plugin_dispatch(&mut app, &cmd_tx, dispatch) {
+                    let stale = state != PluginUiState::from_app(&app);
+                    if stale || !events::apply_plugin_dispatch(&mut app, &cmd_tx, dispatch) {
                         keep_running = input::handle_native_key_event(&mut app, key, &cmd_tx);
                     }
                     last_ui_state = None;
@@ -622,7 +664,7 @@ async fn main() -> Result<()> {
             .as_ref()
             .map(cover::song_key)
             .unwrap_or_default();
-        if want_cover != app.cover_key {
+        if want_cover != app.cover_key && cover_inflight < 2 {
             app.cover_key = want_cover.clone();
             app.cover_bytes = None;
             app.cover_bitmap = None;
@@ -632,6 +674,7 @@ async fn main() -> Result<()> {
             proto_inflight = None;
             if let Some(song) = app.current_song.clone() {
                 if !want_cover.is_empty() {
+                    cover_inflight += 1;
                     let tx = cover_tx.clone();
                     tokio::task::spawn_blocking(move || {
                         let bytes = cover::load_blocking(&song);
@@ -648,6 +691,7 @@ async fn main() -> Result<()> {
             }
         }
         while let Ok(cover) = cover_rx.try_recv() {
+            cover_inflight = cover_inflight.saturating_sub(1);
             if cover.key == app.cover_key {
                 app.cover_bytes = cover.bytes;
                 app.cover_bitmap = cover.bitmap;
@@ -718,12 +762,13 @@ async fn main() -> Result<()> {
             .as_ref()
             .map(cover::song_key)
             .unwrap_or_default();
-        if want_lyrics != app.lyrics.key && !want_lyrics.is_empty() {
+        if want_lyrics != app.lyrics.key && !want_lyrics.is_empty() && lyrics_inflight < 2 {
             app.lyrics.key = want_lyrics.clone();
             app.lyrics.lines.clear();
             app.lyrics.text = None;
             app.lyrics.loading = true;
             if let Some(song) = app.current_song.clone() {
+                lyrics_inflight += 1;
                 let tx = lyrics_tx.clone();
                 let key = want_lyrics.clone();
                 let source = app.opt_lyrics_source;
@@ -740,6 +785,7 @@ async fn main() -> Result<()> {
             app.lyrics.loading = false;
         }
         while let Ok((key, found)) = lyrics_rx.try_recv() {
+            lyrics_inflight = lyrics_inflight.saturating_sub(1);
             if key == app.lyrics.key {
                 if let Some(lyrics) = found {
                     app.lyrics.lines = lyrics.lines;
@@ -749,7 +795,10 @@ async fn main() -> Result<()> {
                 app.lyrics.loading = false;
             }
         }
-        terminal.draw(|frame| tui::draw(frame, &mut app))?;
+        if let Err(err) = terminal.draw(|frame| tui::draw(frame, &mut app)) {
+            run_error = Some(err.into());
+            break;
+        }
         while let Ok(event) = evt_rx.try_recv() {
             let resume_seek = match &event {
                 CoreEvent::Started(song) => app
@@ -802,8 +851,22 @@ async fn main() -> Result<()> {
                 });
             }
         }
-        if event::poll(tick_rate)? {
-            match event::read()? {
+        let has_event = match event::poll(tick_rate) {
+            Ok(has) => has,
+            Err(err) => {
+                run_error = Some(err.into());
+                break;
+            }
+        };
+        if has_event {
+            let event = match event::read() {
+                Ok(event) => event,
+                Err(err) => {
+                    run_error = Some(err.into());
+                    break;
+                }
+            };
+            match event {
                 Event::Mouse(mouse) => {
                     input::handle_mouse_event(&mut app, mouse);
                 }
@@ -838,7 +901,10 @@ async fn main() -> Result<()> {
     crate::events::persist_session_now(&mut app);
     let _ = cmd_tx.send(CoreCmd::Quit);
     terminal::restore_terminal(terminal)?;
-    Ok(())
+    match run_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 fn spawn_plugin_reload_task(
     plugin_manager: &Arc<Mutex<PluginManager>>,
@@ -853,12 +919,19 @@ fn spawn_plugin_reload_task(
         let job = tokio::task::spawn_blocking(move || {
             PluginManager::load(enabled, plugins_dir.as_str(), allow_lua_ui_changes)
         });
-        if let Ok(Ok(next)) = tokio::time::timeout(plugins::PLUGIN_TASK_TIMEOUT, job).await {
-            if let Ok(mut manager) = plugins.lock() {
-                manager.swap_from(next);
+        let swapped = match tokio::time::timeout(plugins::PLUGIN_TASK_TIMEOUT, job).await {
+            Ok(Ok(next)) => {
+                plugins
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .swap_from(next);
+                true
             }
+            _ => false,
+        };
+        if swapped {
+            let _ = tx.send(PluginTaskResult::PluginsReloaded);
         }
-        let _ = tx.send(PluginTaskResult::PluginsReloaded);
     });
 }
 fn prospective_surface_state(app: &App, ui_state: &PluginUiState) -> PluginUiState {
@@ -888,12 +961,12 @@ fn spawn_ui_config_task(
         let job = tokio::task::spawn_blocking(move || {
             plugins
                 .lock()
-                .map(|plugins| plugins.collect_ui_config(&state))
-                .unwrap_or_default()
+                .unwrap_or_else(|e| e.into_inner())
+                .collect_ui_config(&state)
         });
         let config = match tokio::time::timeout(plugins::PLUGIN_TASK_TIMEOUT, job).await {
-            Ok(Ok(config)) => config,
-            _ => PluginUiConfig::default(),
+            Ok(Ok(config)) => Some(config),
+            _ => None,
         };
         let _ = tx.send(PluginTaskResult::UiConfig(config));
     });
@@ -910,12 +983,12 @@ fn spawn_ui_update_task(
         let job = tokio::task::spawn_blocking(move || {
             plugins
                 .lock()
-                .map(|plugins| plugins.collect_ui_update(&job_state))
-                .unwrap_or_default()
+                .unwrap_or_else(|e| e.into_inner())
+                .collect_ui_update(&job_state)
         });
         let layout = match tokio::time::timeout(plugins::PLUGIN_TASK_TIMEOUT, job).await {
-            Ok(Ok(layout)) => layout,
-            _ => plugins::PluginLayoutConfig::default(),
+            Ok(Ok(layout)) => Some(layout),
+            _ => None,
         };
         let _ = tx.send(PluginTaskResult::UiUpdate { state, layout });
     });
@@ -931,40 +1004,29 @@ fn spawn_ui_surface_task(
     tokio::spawn(async move {
         let job_state = state.clone();
         let job = tokio::task::spawn_blocking(move || {
-            plugins
-                .lock()
-                .map(|plugins| {
-                    let sections = if allow_lua_ui_changes {
-                        plugins.collect_ui_sections(&job_state)
-                    } else {
-                        PluginUiSections::default()
-                    };
-                    let inject = if allow_lua_ui_changes {
-                        plugins.collect_ui_inject(&job_state)
-                    } else {
-                        PluginUiInject::default()
-                    };
-                    (
-                        plugins.collect_tabs(&job_state),
-                        plugins.collect_ui_panels(&job_state),
-                        sections,
-                        inject,
-                    )
-                })
-                .unwrap_or_default()
-        });
-        let (tabs, panels, sections, inject) =
-            match tokio::time::timeout(plugins::PLUGIN_TASK_TIMEOUT, job).await {
-                Ok(Ok(surface)) => surface,
-                _ => Default::default(),
+            let plugins = plugins.lock().unwrap_or_else(|e| e.into_inner());
+            let sections = if allow_lua_ui_changes {
+                plugins.collect_ui_sections(&job_state)
+            } else {
+                PluginUiSections::default()
             };
-        let _ = tx.send(PluginTaskResult::UiSurface {
-            state,
-            tabs,
-            panels,
-            sections,
-            inject,
+            let inject = if allow_lua_ui_changes {
+                plugins.collect_ui_inject(&job_state)
+            } else {
+                PluginUiInject::default()
+            };
+            (
+                plugins.collect_tabs(&job_state),
+                plugins.collect_ui_panels(&job_state),
+                sections,
+                inject,
+            )
         });
+        let surface = match tokio::time::timeout(plugins::PLUGIN_TASK_TIMEOUT, job).await {
+            Ok(Ok(surface)) => Some(surface),
+            _ => None,
+        };
+        let _ = tx.send(PluginTaskResult::UiSurface { state, surface });
     });
 }
 fn spawn_event_dispatch_task(
@@ -979,8 +1041,8 @@ fn spawn_event_dispatch_task(
         let job = tokio::task::spawn_blocking(move || {
             plugins
                 .lock()
-                .map(|plugins| plugins.dispatch_event(&event, &state))
-                .unwrap_or_default()
+                .unwrap_or_else(|e| e.into_inner())
+                .dispatch_event(&event, &state)
         });
         let dispatch = match tokio::time::timeout(plugins::PLUGIN_TASK_TIMEOUT, job).await {
             Ok(Ok(dispatch)) => dispatch,
@@ -1004,12 +1066,11 @@ fn start_next_plugin_key(
     *key_hook_pending = true;
     let plugins = Arc::clone(plugin_manager);
     let tx = plugin_tx.clone();
+    let result_state = request.state.clone();
     tokio::spawn(async move {
         let job = tokio::task::spawn_blocking(move || {
-            plugins
-                .lock()
-                .map(|plugins| dispatch_key_with_aliases(&plugins, &request.labels, &request.state))
-                .unwrap_or_default()
+            let plugins = plugins.lock().unwrap_or_else(|e| e.into_inner());
+            dispatch_key_with_aliases(&plugins, &request.labels, &request.state)
         });
         let dispatch = match tokio::time::timeout(plugins::PLUGIN_TASK_TIMEOUT, job).await {
             Ok(Ok(dispatch)) => dispatch,
@@ -1017,6 +1078,7 @@ fn start_next_plugin_key(
         };
         let _ = tx.send(PluginTaskResult::KeyDispatch {
             key: request.key,
+            state: result_state,
             dispatch,
         });
     });
@@ -1244,15 +1306,7 @@ impl MusicDirsSnapshot {
     fn capture(dirs: &[String]) -> Self {
         let mut paths = Vec::new();
         for dir in dirs {
-            let path_str = if dir.starts_with('~') {
-                if let Ok(home) = std::env::var("HOME") {
-                    dir.replacen('~', &home, 1)
-                } else {
-                    dir.clone()
-                }
-            } else {
-                dir.clone()
-            };
+            let path_str = crate::utils::expand_tilde(dir);
             let path = Path::new(&path_str);
             if !path.exists() {
                 continue;

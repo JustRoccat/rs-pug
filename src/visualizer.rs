@@ -229,6 +229,7 @@ mod tests {
             app.fft_state = Some(Arc::new(Mutex::new(crate::fft::FftState {
                 bands: vec![0.1, 0.9, 0.1, 0.9],
                 running: true,
+                stopped: false,
             })));
             levels(&app, 8)
         }

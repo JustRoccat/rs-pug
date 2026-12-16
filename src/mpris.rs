@@ -26,7 +26,7 @@ impl MprisPlaybackStatus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MprisTrack {
     pub id: String,
     pub title: String,
@@ -184,11 +184,11 @@ impl PlayerIface {
     }
 
     #[zbus(name = "SetPosition")]
-    async fn set_position(
-        &self,
-        _track_id: ObjectPath<'_>,
-        position: i64,
-    ) -> zbus::fdo::Result<()> {
+    async fn set_position(&self, track_id: ObjectPath<'_>, position: i64) -> zbus::fdo::Result<()> {
+        // spec: SetPosition for a track that is not current must be ignored
+        if track_id.as_str() != "/org/mpris/MediaPlayer2/Track/0" {
+            return Ok(());
+        }
         let _ = self
             .action_tx
             .send(MprisAction::SetPositionAbsolute(position));
@@ -428,9 +428,7 @@ impl MprisServer {
                 guard.playback_status = playback_status;
                 changed_status = true;
             }
-            let track_id_changed =
-                guard.track.as_ref().map(|t| &t.id) != track.as_ref().map(|t| &t.id);
-            if track_id_changed {
+            if guard.track != track {
                 guard.track = track;
                 changed_track = true;
             }

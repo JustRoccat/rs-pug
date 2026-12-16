@@ -173,7 +173,7 @@ fn parse_dependency(raw: &str) -> Option<PluginDependency> {
 fn parse_plugin_header(src: &str) -> LuaPluginMeta {
     let mut meta = LuaPluginMeta::default();
     for line in src.lines() {
-        let trimmed = line.trim();
+        let trimmed = line.trim_start_matches('\u{feff}').trim();
         if trimmed.is_empty() || trimmed.starts_with("#!") {
             continue;
         }
@@ -943,7 +943,7 @@ impl PluginManager {
                 rejected.push(plugin.name.clone());
             }
         }
-        let loaded: std::collections::HashMap<&str, &str> = plugins
+        let mut loaded: std::collections::HashMap<&str, &str> = plugins
             .iter()
             .filter(|plugin| !rejected.contains(&plugin.name))
             .map(|plugin| {
@@ -953,42 +953,53 @@ impl PluginManager {
                 )
             })
             .collect();
-        for plugin in &plugins {
-            if rejected.contains(&plugin.name) {
-                continue;
-            }
-            if let Some(deps) = plugin.meta.requires.as_ref() {
-                for dep in deps {
-                    match loaded.get(dep.name.as_str()) {
-                        None => {
-                            warnings.push_back(PluginWarning {
-                                level: PluginWarningLevel::Error,
-                                plugin: Some(plugin.name.clone()),
-                                hook: None,
-                                message: format!("requires unknown plugin: '{}'", dep.name),
-                            });
-                            rejected.push(plugin.name.clone());
-                            break;
-                        }
-                        Some(loaded_version) => {
-                            if let Some(req) = dep.req.as_ref()
-                                && !satisfies(req.op, loaded_version, &req.version)
-                            {
+        // fixpoint: rejecting a plugin can invalidate plugins that required it
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for plugin in &plugins {
+                if rejected.contains(&plugin.name) {
+                    continue;
+                }
+                if let Some(deps) = plugin.meta.requires.as_ref() {
+                    for dep in deps {
+                        let bad = match loaded.get(dep.name.as_str()) {
+                            None => {
                                 warnings.push_back(PluginWarning {
                                     level: PluginWarningLevel::Error,
                                     plugin: Some(plugin.name.clone()),
                                     hook: None,
-                                    message: format!(
-                                        "requires {} {} {} but loaded {}",
-                                        dep.name,
-                                        req.op.label(),
-                                        req.version,
-                                        loaded_version
-                                    ),
+                                    message: format!("requires unknown plugin: '{}'", dep.name),
                                 });
-                                rejected.push(plugin.name.clone());
-                                break;
+                                true
                             }
+                            Some(loaded_version) => {
+                                if let Some(req) = dep.req.as_ref()
+                                    && !satisfies(req.op, loaded_version, &req.version)
+                                {
+                                    warnings.push_back(PluginWarning {
+                                        level: PluginWarningLevel::Error,
+                                        plugin: Some(plugin.name.clone()),
+                                        hook: None,
+                                        message: format!(
+                                            "requires {} {} {} but loaded {}",
+                                            dep.name,
+                                            req.op.label(),
+                                            req.version,
+                                            loaded_version
+                                        ),
+                                    });
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        };
+                        if bad {
+                            rejected.push(plugin.name.clone());
+                            loaded.remove(plugin.name.as_str());
+                            changed = true;
+                            break;
                         }
                     }
                 }
@@ -1146,7 +1157,7 @@ impl PluginManager {
         merged
     }
     pub fn collect_tabs(&self, state: &PluginUiState) -> Vec<PluginTab> {
-        let mut tabs = Vec::new();
+        let mut tabs: Vec<PluginTab> = Vec::new();
         for plugin in &self.plugins {
             let hook = "on_tabs";
             let Some(func) = self.read_hook(plugin, hook) else {
@@ -1180,7 +1191,13 @@ impl PluginManager {
                 continue;
             }
             match plugin.lua.from_value::<Vec<PluginTab>>(output) {
-                Ok(mut plugin_tabs) => tabs.append(&mut plugin_tabs),
+                Ok(plugin_tabs) => {
+                    for tab in plugin_tabs {
+                        if !tabs.iter().any(|existing| existing.id == tab.id) {
+                            tabs.push(tab);
+                        }
+                    }
+                }
                 Err(err) => {
                     self.warn(
                         PluginWarningLevel::Error,
@@ -1191,6 +1208,7 @@ impl PluginManager {
                 }
             }
         }
+        tabs.truncate(64);
         tabs
     }
     pub fn collect_ui_config(&self, state: &PluginUiState) -> PluginUiConfig {
@@ -1289,6 +1307,13 @@ impl PluginManager {
                 ),
             }
         }
+        let overflow: Vec<String> = sections.keys().skip(64).cloned().collect();
+        for key in overflow {
+            sections.remove(&key);
+        }
+        for items in sections.values_mut() {
+            items.truncate(64);
+        }
         sections
     }
     pub fn collect_ui_inject(&self, state: &PluginUiState) -> PluginUiInject {
@@ -1348,6 +1373,15 @@ impl PluginManager {
                 ),
             }
         }
+        inject.results_top.truncate(64);
+        inject.results_bottom.truncate(64);
+        inject.queue_top.truncate(64);
+        inject.queue_bottom.truncate(64);
+        inject.statusbar_extra.truncate(64);
+        inject.player_top.truncate(64);
+        inject.player_bottom.truncate(64);
+        inject.header_top.truncate(64);
+        inject.footer_bottom.truncate(64);
         inject
     }
     pub fn collect_ui_update(&self, state: &PluginUiState) -> PluginLayoutConfig {
@@ -1506,6 +1540,7 @@ impl PluginManager {
                 }
             }
         }
+        panels.truncate(64);
         panels
     }
     fn merge_dispatch(
