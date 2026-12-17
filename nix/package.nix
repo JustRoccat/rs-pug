@@ -3,10 +3,10 @@
   lib,
   makeBinaryWrapper,
   mpv-unwrapped,
-  # User could override this with ffmpeg-full or ffmpeg-headless, this default to ffmpeg
-  decoder ? ffmpeg,
   # User could override this with yt-dlp-light for lighter binary, this default to yt-dlp
-  downloader ? yt-dlp,
+  audioDownloader ? yt-dlp,
+  # User could override this with ffmpeg-full or ffmpeg-headless, this default to ffmpeg
+  audioDecoder ? ffmpeg,
   pkg-config,
   yt-dlp,
   ffmpeg,
@@ -14,8 +14,8 @@
 }:
 let
   cargo = lib.importTOML ../Cargo.toml;
-  chosenDownloader = lib.optional (downloader != null) downloader;
-  chosenDecoder = lib.optional (decoder != null) decoder;
+  chosenDownloader = lib.optional (audioDownloader != null) audioDownloader;
+  chosenDecoder = lib.optional (audioDecoder != null) audioDecoder;
   runtimeDependencies = [
     mpv-unwrapped
   ]
@@ -49,6 +49,7 @@ rustPlatform.buildRustPackage {
     description = cargo.package.description;
     homepage = cargo.package.repository;
     license = lib.licenses.gpl2Only;
+    platforms = lib.platforms.unix;
     maintainers = [
       {
         name = "pbmine";
