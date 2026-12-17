@@ -63,6 +63,8 @@ ytdl-format=bestaudio[protocol=m3u8]/bestaudio[protocol^=m3u8]/bestaudio
 
 (lower quality), or use SoundCloud, Sonum, or local files. Before opening a bug, update yt-dlp and mpv.
 
+Also i wanted to clarify, youtube could be working for you, this is very random, also sometimes it's really just mpv or ytdlp so keep those updated
+
 ## Config
 
 `~/.config/rs-pug/config.toml`. Plugins go in `~/.config/rs-pug/plugins/`. Local music defaults to `~/.config/rs-pug/music-local/`, more dirs can be added in the Options tab. MPRIS works without extra daemons; set `mpris_enabled = false` to stay off the bus.
