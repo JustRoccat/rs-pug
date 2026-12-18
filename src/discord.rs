@@ -427,7 +427,7 @@ fn truncate(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-fn youtube_artwork(page: &str) -> Option<String> {
+pub(crate) fn youtube_artwork(page: &str) -> Option<String> {
     youtube_id(page).map(|id| format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
 }
 

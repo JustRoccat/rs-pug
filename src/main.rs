@@ -395,6 +395,10 @@ async fn main() -> Result<()> {
     let mut run_error: Option<anyhow::Error> = None;
     let mut cover_inflight = 0usize;
     let mut lyrics_inflight = 0usize;
+    let mut mpris_extra_key = String::new();
+    let mut mpris_extra = mpris::MprisLocalMeta::default();
+    let mut mpris_art_key = String::new();
+    let mut mpris_art_url: Option<String> = None;
     loop {
         while let Ok(hr) = hr_result_rx.try_recv() {
             let mut should_reload_plugins = hr.plugins_changed;
@@ -833,7 +837,66 @@ async fn main() -> Result<()> {
                     mpris::MprisPlaybackStatus::Stopped
                 }
             };
-            let mpris_track = app.current_song.as_ref().map(mpris::track_from_song);
+            let mpris_track = match app.current_song.as_ref() {
+                Some(song) => {
+                    if mpris_extra_key != song.id {
+                        mpris_extra_key = song.id.clone();
+                        let local = if cover::local_path_for(song).is_some() {
+                            let mut paths = vec![song.id.clone()];
+                            if song.webpage_url != song.id {
+                                paths.push(song.webpage_url.clone());
+                            }
+                            app.storage
+                                .load_songs_by_paths(&paths)
+                                .ok()
+                                .and_then(|rows| {
+                                    rows.into_iter().find(|row| {
+                                        row.path == song.id || row.path == song.webpage_url
+                                    })
+                                })
+                        } else {
+                            None
+                        };
+                        mpris_extra = mpris::MprisLocalMeta::from_local(song, local.as_ref());
+                        mpris_art_key.clear();
+                        mpris_art_url = None;
+                    }
+                    if let Some(bytes) = app.cover_bytes.as_ref()
+                        && mpris_art_key != app.cover_key
+                        && !app.cover_key.is_empty()
+                    {
+                        mpris_art_key = app.cover_key.clone();
+                        mpris_art_url = mpris::art_url_for_cover(&app.cover_key, bytes);
+                    }
+                    let lyrics_text = app.lyrics.text.clone().or_else(|| {
+                        if app.lyrics.lines.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                app.lyrics
+                                    .lines
+                                    .iter()
+                                    .map(|(_, line)| line.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            )
+                        }
+                    });
+                    Some(mpris::track_from_song(
+                        song,
+                        &mpris_extra,
+                        mpris_art_url.clone(),
+                        lyrics_text,
+                    ))
+                }
+                None => {
+                    mpris_extra_key.clear();
+                    mpris_extra = mpris::MprisLocalMeta::default();
+                    mpris_art_key.clear();
+                    mpris_art_url = None;
+                    None
+                }
+            };
             mpris_server.sync(mpris_status, mpris_track, app.playback_pos, app.volume);
             mpris_server.sync_loop_status(app.repeat_mode);
             {

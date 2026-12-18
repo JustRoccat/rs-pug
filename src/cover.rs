@@ -226,9 +226,48 @@ fn embedded_bytes(path: &PathBuf) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
+// Cover file sitting next to a local audio file
+fn sidecar_bytes(song: &Song) -> Option<Vec<u8>> {
+    let path = local_path_for(song)?;
+    let dir = path.parent()?;
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let candidate = entry.path();
+        let Some(stem) = candidate.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(ext) = candidate.extension().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let stem = stem.to_lowercase();
+        let ext = ext.to_lowercase();
+        if ["cover", "folder", "front", "album", "artwork"].contains(&stem.as_str())
+            && ["jpg", "jpeg", "png", "webp", "gif", "bmp"].contains(&ext.as_str())
+        {
+            candidates.push(candidate);
+        }
+    }
+    candidates.sort();
+    for candidate in candidates {
+        let Ok(bytes) = std::fs::read(&candidate) else {
+            continue;
+        };
+        if !bytes.is_empty()
+            && bytes.len() <= 12 * 1024 * 1024
+            && image::guess_format(&bytes).is_ok()
+        {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
 // Load cover bytes
 pub fn load_blocking(song: &Song) -> Option<Vec<u8>> {
     if let Some(bytes) = embedded_for_song(song) {
+        return Some(bytes);
+    }
+    if let Some(bytes) = sidecar_bytes(song) {
         return Some(bytes);
     }
     if let Some(bytes) = sonum_art_bytes(song) {
@@ -612,6 +651,22 @@ mod tests {
             Some(path)
         );
         assert!(embedded_for_song(&s).is_none());
+    }
+
+    #[test]
+    fn sidecar_cover_next_to_local_file_is_found() {
+        use image::ImageEncoder;
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("song.mp3");
+        std::fs::write(&audio, b"not really audio").unwrap();
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[200, 30, 90, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        std::fs::write(dir.path().join("Cover.JPG"), &png).unwrap();
+        let s = song(&audio.to_string_lossy(), &audio.to_string_lossy());
+        assert_eq!(sidecar_bytes(&s), Some(png.clone()));
+        assert_eq!(load_blocking(&s), Some(png));
     }
 
     #[test]
