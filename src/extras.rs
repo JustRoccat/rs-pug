@@ -33,7 +33,7 @@ pub fn toggle_mark(app: &mut App, key: String) {
     } else {
         app.set_flash(
             format!(
-                "{} marked  (b mark · Enter add all · Esc clear)",
+                "{} marked  (b mark, Enter add all, Esc clear)",
                 app.multi_select.len()
             ),
             3,

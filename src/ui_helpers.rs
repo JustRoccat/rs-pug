@@ -108,6 +108,40 @@ pub fn get_local_nav_items(app: &App) -> LocalNavItems<'_> {
         }
     }
 }
+pub fn tabs_brand(app: &App) -> String {
+    app.ui_layout
+        .tabs_title
+        .clone()
+        .unwrap_or_else(|| "rs-pug".to_owned())
+}
+pub fn tab_entries(app: &App) -> Vec<(String, String)> {
+    let mut defs: Vec<(String, String)> = app
+        .main_tabs
+        .iter()
+        .map(|tab| {
+            (
+                crate::icons::tab(&tab.icon, app.opt_icons),
+                tab.title.clone(),
+            )
+        })
+        .collect();
+    defs.extend(app.plugin_ui.tabs.iter().map(|tab| {
+        let icon = tab
+            .icon
+            .as_deref()
+            .map(|icon| crate::icons::tab(icon, app.opt_icons))
+            .unwrap_or_default();
+        (icon, tab.title.to_uppercase())
+    }));
+    defs
+}
+pub fn tab_display_text(icon: &str, label: &str) -> String {
+    if icon.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{icon} {label}")
+    }
+}
 pub fn player_state_label(state: PlayerState) -> &'static str {
     match state {
         PlayerState::Idle => "idle",

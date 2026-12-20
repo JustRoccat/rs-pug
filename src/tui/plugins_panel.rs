@@ -118,9 +118,12 @@ fn draw_overlay_panels(frame: &mut Frame, app: &App, pal: &Palette, anim: Color,
                 Block::default()
                     .title(Span::styled(
                         title,
-                        Style::default().fg(anim).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(border_color)
+                            .add_modifier(Modifier::BOLD),
                     ))
                     .borders(borders)
+                    .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(border_color)),
             ),
             area,
@@ -189,9 +192,12 @@ fn draw_edge_panels(
                 Block::default()
                     .title(Span::styled(
                         title,
-                        Style::default().fg(anim).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(border_color)
+                            .add_modifier(Modifier::BOLD),
                     ))
                     .borders(borders)
+                    .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(border_color)),
             ),
             area,

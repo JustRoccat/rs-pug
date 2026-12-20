@@ -699,7 +699,7 @@ pub fn apply_ui_config(app: &mut App, config: PluginUiConfig) {
         let tab = MainTab {
             id: custom.id.clone(),
             title: custom.title.to_uppercase(),
-            icon: custom.icon.unwrap_or_else(|| "◌".to_owned()),
+            icon: custom.icon.unwrap_or_default(),
             kind: MainTabKind::Custom(custom.id),
         };
         let requested = custom.position.unwrap_or(tabs.len() + 1);

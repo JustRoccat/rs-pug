@@ -187,7 +187,7 @@ pub fn all_commands() -> Vec<PaletteCommand> {
         },
         PaletteCommand {
             name: "icons",
-            hint: "toggle nerdfonts icons",
+            hint: "toggle plugin tab icons",
             action: Action::ToggleIcons,
         },
         PaletteCommand {
@@ -418,7 +418,7 @@ pub fn dispatch(app: &mut App, cmd_tx: &mpsc::UnboundedSender<CoreCmd>, action: 
                 format!(
                     "Icons: {}",
                     if app.opt_icons {
-                        "ON (nerdfonts)"
+                        "ON (plugin tabs)"
                     } else {
                         "OFF (plain text)"
                     }

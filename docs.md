@@ -678,10 +678,10 @@ Returned directly from `on_ui_update` (flat shape) or as the `.layout` field fro
 | `tab_bar_position` | `string \| nil` | `"top"`, `"bottom"`, `"left"`, `"right"` (other values rejected with a warning) | Position of the tab bar. |
 | `tabs_width` | `number \| nil` | 12-40 | Width of the tab bar (for `left`/`right` positions). |
 | `queue_position` | `string \| nil` | `"left"`, `"right"` (other values rejected with a warning) | Which side the queue renders on. |
-| `tabs_title` | `string \| nil` | - | Custom tab-bar title (default `"   R S - P U G  "` / `" TABS "`). |
-| `now_playing_title` | `string \| nil` | - | Custom now-playing title (default `"   NOW PLAYING "`). |
-| `progress_title` | `string \| nil` | - | Custom progress title (default `" PROGRESS "`). |
-| `statusbar_title` | `string \| nil` | - | Custom statusbar title (default `" STATUS "`). |
+| `tabs_title` | `string \| nil` | - | Custom tab-bar title (default `"rs-pug"` / `"Tabs"`). |
+| `now_playing_title` | `string \| nil` | - | Custom now-playing title (default `"Now Playing"`). |
+| `progress_title` | `string \| nil` | - | Custom progress title (default `"Progress"`). |
+| `statusbar_title` | `string \| nil` | - | Custom statusbar title (default `"Status"`). |
 | `visualizer_style` | `string \| nil` | normalized via `normalize_visualizer_style` | Visualizer style override (`bars`, `wave`, ...). |
 | `hide` | `string[]` | `"visualizer"`, `"progress_bar"`, `"volume_bar"`, `"statusbar"`, `"keybind_hints"`, `"search_bar"`, `"tabs"`, `"now_playing"`, `"borders"` (other values ignored with a warning) | Hides fixed UI elements (a shortcut for the corresponding `show_*`/`visualizer_height` fields). |
 | `custom_sections` | [`PluginCustomSection`](#plugincustomsection)`[]` | - | Defines new UI areas, populated by `on_ui_sections`. |

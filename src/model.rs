@@ -240,7 +240,7 @@ impl Song {
             .duration
             .map(format_duration)
             .unwrap_or_else(|| "--:--".to_owned());
-        format!("{artist} • {duration}")
+        format!("{artist} - {duration}")
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,37 +331,37 @@ pub fn default_main_tabs() -> Vec<MainTab> {
         MainTab {
             id: "discover".to_owned(),
             title: "DISCOVER".to_owned(),
-            icon: crate::icons::nf::MUSIC.to_owned(),
+            icon: String::new(),
             kind: MainTabKind::Stock(Tab::Discover),
         },
         MainTab {
             id: "albums".to_owned(),
             title: "ALBUMS".to_owned(),
-            icon: crate::icons::nf::GRID.to_owned(),
+            icon: String::new(),
             kind: MainTabKind::Stock(Tab::Albums),
         },
         MainTab {
             id: "library".to_owned(),
             title: "LIBRARY".to_owned(),
-            icon: crate::icons::nf::LIST.to_owned(),
+            icon: String::new(),
             kind: MainTabKind::Stock(Tab::Library),
         },
         MainTab {
             id: "local".to_owned(),
             title: "LOCAL".to_owned(),
-            icon: crate::icons::nf::FOLDER.to_owned(),
+            icon: String::new(),
             kind: MainTabKind::Stock(Tab::Local),
         },
         MainTab {
             id: "lyrics".to_owned(),
             title: "LYRICS".to_owned(),
-            icon: crate::icons::nf::LIST.to_owned(),
+            icon: String::new(),
             kind: MainTabKind::Stock(Tab::Lyrics),
         },
         MainTab {
             id: "options".to_owned(),
             title: "OPTIONS".to_owned(),
-            icon: crate::icons::nf::GEAR.to_owned(),
+            icon: String::new(),
             kind: MainTabKind::Stock(Tab::Options),
         },
     ]
@@ -832,7 +832,7 @@ impl App {
                 MainTab {
                     id: "albums".to_owned(),
                     title: "ALBUMS".to_owned(),
-                    icon: crate::icons::nf::GRID.to_owned(),
+                    icon: String::new(),
                     kind: MainTabKind::Stock(Tab::Albums),
                 },
             );

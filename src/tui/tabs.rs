@@ -5,53 +5,43 @@ pub(super) fn draw_tabs(
     app: &App,
     pal: &Palette,
     anim: Color,
-    _anim2: Color,
+    anim2: Color,
     area: Rect,
 ) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let (defs, active) = tab_defs_and_active(app);
-    let on = app.opt_icons;
-    let tab_lines: Vec<Line> = defs
-        .iter()
-        .enumerate()
-        .map(|(i, (icon, label))| {
-            if i == active {
-                Line::from(crate::icons::tab_row(
-                    icon,
-                    label,
-                    on,
-                    Style::default().fg(anim).add_modifier(Modifier::BOLD),
-                    Style::default().fg(anim).add_modifier(Modifier::BOLD),
-                ))
-            } else {
-                Line::from(crate::icons::tab_row(
-                    icon,
-                    label,
-                    on,
-                    Style::default().fg(pal.get_color("dim")),
-                    Style::default().fg(pal.get_color("muted")),
-                ))
-            }
-        })
-        .collect();
-    let tabs = Tabs::new(tab_lines)
-        .select(active)
-        .block(
-            Block::default()
-                .title(Span::styled(
-                    app.ui_layout
-                        .tabs_title
-                        .as_deref()
-                        .unwrap_or("   R S - P U G   "),
-                    Style::default().fg(anim).add_modifier(Modifier::BOLD),
-                ))
-                .borders(block_borders(app))
-                .border_style(Style::default().fg(anim)),
-        )
-        .style(Style::default().fg(pal.get_color("muted")))
-        .highlight_style(Style::default().fg(anim).add_modifier(Modifier::BOLD))
-        .divider(Span::styled("│", Style::default().fg(pal.get_color("dim"))));
-    frame.render_widget(tabs, area);
+    let brand = crate::ui_helpers::tabs_brand(app);
+    let mut spans = vec![Span::styled(
+        format!(" {brand} "),
+        Style::default().fg(anim2).add_modifier(Modifier::BOLD),
+    )];
+    for (i, (icon, label)) in defs.iter().enumerate() {
+        let text = crate::ui_helpers::tab_display_text(icon, label);
+        let style = if i == active {
+            Style::default()
+                .fg(anim)
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::default().fg(pal.get_color("muted"))
+        };
+        spans.push(Span::styled(format!(" {text} "), style));
+    }
+    let tabs_line = Line::from(spans);
+    let rule = Line::from(Span::styled(
+        "─".repeat(area.width as usize),
+        Style::default().fg(pal.get_color("dim")),
+    ));
+    let rows = if app.ui_layout.tab_bar_position == "bottom" {
+        vec![rule, tabs_line]
+    } else {
+        vec![tabs_line, rule]
+    };
+    let rect = Rect::new(area.x, area.y, area.width, area.height.min(2));
+    frame.render_widget(Paragraph::new(rows), rect);
 }
+
 pub(super) fn draw_tabs_vertical(
     frame: &mut Frame,
     app: &App,
@@ -60,63 +50,34 @@ pub(super) fn draw_tabs_vertical(
     area: Rect,
 ) {
     let (defs, active) = tab_defs_and_active(app);
-    let on = app.opt_icons;
     let items: Vec<ListItem> = defs
         .iter()
         .enumerate()
         .map(|(i, (icon, label))| {
             let number = i + 1;
             let shortcut = if number <= 8 {
-                format!("{number:>2} ")
+                format!("{number:>2}  ")
             } else {
-                " · ".to_owned()
+                "    ".to_owned()
             };
-            if i == active {
-                let mut row = vec![Span::styled(
-                    shortcut,
-                    Style::default()
-                        .fg(pal.get_color("warn"))
-                        .add_modifier(Modifier::BOLD),
-                )];
-                row.extend(crate::icons::tab_row(
-                    icon,
-                    label,
-                    on,
-                    Style::default().fg(anim).add_modifier(Modifier::BOLD),
-                    Style::default().fg(anim).add_modifier(Modifier::BOLD),
-                ));
-                ListItem::new(Line::from(row))
-            } else {
-                let mut row = vec![Span::styled(
-                    shortcut,
-                    Style::default().fg(pal.get_color("dim")),
-                )];
-                row.extend(crate::icons::tab_row(
-                    icon,
-                    label,
-                    on,
-                    Style::default().fg(pal.get_color("dim")),
-                    Style::default().fg(pal.get_color("muted")),
-                ));
-                ListItem::new(Line::from(row))
-            }
+            let text = crate::ui_helpers::tab_display_text(icon, label);
+            ListItem::new(Line::from(vec![
+                Span::styled(shortcut, Style::default().fg(pal.get_color("dim"))),
+                Span::styled(text, Style::default().fg(pal.get_color("muted"))),
+            ]))
         })
         .collect();
-    let tabs_title = app.ui_layout.tabs_title.clone().unwrap_or_else(|| {
-        if app.opt_icons {
-            format!(" {}  TABS ", crate::icons::nf::MUSIC)
-        } else {
-            " TABS ".to_owned()
-        }
-    });
-    let list = List::new(items).block(
-        Block::default()
-            .title(Span::styled(
-                tabs_title,
-                Style::default().fg(anim).add_modifier(Modifier::BOLD),
-            ))
-            .borders(block_borders(app))
-            .border_style(Style::default().fg(anim)),
-    );
-    frame.render_widget(list, area);
+    let title = app
+        .ui_layout
+        .tabs_title
+        .clone()
+        .unwrap_or_else(|| " Tabs ".to_owned());
+    let list = List::new(items)
+        .block(panel_frame(app, panel_title(title, anim), anim))
+        .highlight_style(selected_row_style(anim));
+    let mut state = ListState::default();
+    if !defs.is_empty() {
+        state.select(Some(active.min(defs.len() - 1)));
+    }
+    frame.render_stateful_widget(list, area, &mut state);
 }

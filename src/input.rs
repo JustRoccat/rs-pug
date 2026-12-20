@@ -5,7 +5,7 @@ use crate::eq;
 use crate::events;
 use crate::extras;
 use crate::model::{
-    App, Focus, LocalNavLevel, LocalTagField, LocalViewMode, PlayerState, Song, Tab,
+    App, Focus, LocalNavLevel, LocalTagField, LocalViewMode, MainTabKind, PlayerState, Song, Tab,
 };
 use crate::playlist;
 use crate::ui_helpers;
@@ -1185,7 +1185,45 @@ fn activate_numbered_tab(app: &mut App, key: char) {
     if !(1..=8).contains(&digit) {
         return;
     }
-    activate_tab_by_render_index(app, digit - 1);
+    if digit <= 6 {
+        let target = match digit {
+            1 => Tab::Discover,
+            2 => Tab::Albums,
+            3 => Tab::Library,
+            4 => Tab::Local,
+            5 => Tab::Lyrics,
+            6 => Tab::Options,
+            _ => return,
+        };
+        if let Some(index) = app
+            .main_tabs
+            .iter()
+            .position(|tab| matches!(&tab.kind, MainTabKind::Stock(stock) if *stock == target))
+        {
+            events::activate_main_tab(app, index);
+        }
+        return;
+    }
+    activate_extra_tab(app, digit - 7);
+}
+
+fn activate_extra_tab(app: &mut App, extra_index: usize) {
+    let custom_indices: Vec<usize> = app
+        .main_tabs
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, tab)| matches!(tab.kind, MainTabKind::Custom(_)).then_some(idx))
+        .collect();
+    if let Some(&idx) = custom_indices.get(extra_index) {
+        events::activate_main_tab(app, idx);
+        return;
+    }
+    let plugin_index = extra_index.saturating_sub(custom_indices.len());
+    if let Some(tab) = app.plugin_ui.tabs.get(plugin_index) {
+        app.plugin_ui.pending_plugin_tab = Some(tab.id.clone());
+        app.plugin_ui.active_tab = None;
+        app.plugin_ui.active_custom_tab = None;
+    }
 }
 fn activate_tab_by_render_index(app: &mut App, tab_index: usize) {
     if tab_index < app.main_tabs.len() {
@@ -1198,6 +1236,9 @@ fn activate_tab_by_render_index(app: &mut App, tab_index: usize) {
     }
 }
 fn tab_index_from_mouse(app: &App, mouse: MouseEvent) -> Option<usize> {
+    if !app.ui_layout.show_tabs {
+        return None;
+    }
     let tab_count = app.main_tabs.len() + app.plugin_ui.tabs.len();
     if tab_count == 0 {
         return None;
@@ -1209,28 +1250,27 @@ fn tab_index_from_mouse(app: &App, mouse: MouseEvent) -> Option<usize> {
     match app.ui_layout.tab_bar_position.as_str() {
         "left" => {
             let tabs_width = side_tabs_width(app, terminal_width);
-            if mouse.column >= tabs_width || mouse.row == 0 {
+            if mouse.column >= tabs_width {
                 return None;
             }
-            vertical_tab_index(mouse.row, tab_count)
+            vertical_tab_index(mouse.row, tab_count, app.ui_layout.show_borders)
         }
         "right" => {
             let tabs_width = side_tabs_width(app, terminal_width);
             let start_col = terminal_width.saturating_sub(tabs_width);
-            if mouse.column < start_col || mouse.row == 0 {
+            if mouse.column < start_col {
                 return None;
             }
-            vertical_tab_index(mouse.row, tab_count)
+            vertical_tab_index(mouse.row, tab_count, app.ui_layout.show_borders)
         }
         "bottom" => {
-            let start_row = terminal_height.saturating_sub(3);
-            if mouse.row < start_row || mouse.row >= terminal_height {
+            if mouse.row < terminal_height.saturating_sub(2) || mouse.row >= terminal_height {
                 return None;
             }
             horizontal_tab_index(app, mouse.column, terminal_width)
         }
         _ => {
-            if mouse.row > 2 {
+            if mouse.row >= 2 {
                 return None;
             }
             horizontal_tab_index(app, mouse.column, terminal_width)
@@ -1244,44 +1284,26 @@ fn side_tabs_width(app: &App, terminal_width: u16) -> u16 {
         .max(1)
         .min(terminal_width)
 }
-fn vertical_tab_index(row: u16, tab_count: usize) -> Option<usize> {
-    (row as usize).checked_sub(1).filter(|idx| *idx < tab_count)
+fn vertical_tab_index(row: u16, tab_count: usize, bordered: bool) -> Option<usize> {
+    let idx = if bordered { row.checked_sub(1)? } else { row } as usize;
+    (idx < tab_count).then_some(idx)
 }
 fn horizontal_tab_index(app: &App, column: u16, terminal_width: u16) -> Option<usize> {
-    if column == 0 || column >= terminal_width.saturating_sub(1) {
+    if column >= terminal_width {
         return None;
     }
-    let inner_col = column.saturating_sub(1) as usize;
-    let mut start = 0usize;
-    for (idx, (icon, label)) in tab_defs_for_input(app).into_iter().enumerate() {
-        let width = icon.chars().count() + 1 + label.chars().count();
-        if inner_col >= start && inner_col < start + width {
+    let col = column as usize;
+    let brand = ratatui::text::Line::from(format!(" {} ", ui_helpers::tabs_brand(app)));
+    let mut start = brand.width();
+    for (idx, (icon, label)) in ui_helpers::tab_entries(app).into_iter().enumerate() {
+        let text = ui_helpers::tab_display_text(&icon, &label);
+        let width = ratatui::text::Line::from(format!(" {text} ")).width();
+        if col >= start && col < start + width {
             return Some(idx);
         }
-        start += width + 1;
+        start += width;
     }
     None
-}
-fn tab_defs_for_input(app: &App) -> Vec<(String, String)> {
-    let mut defs: Vec<(String, String)> = app
-        .main_tabs
-        .iter()
-        .map(|tab| {
-            (
-                crate::icons::tab(&tab.icon, app.opt_icons),
-                tab.title.clone(),
-            )
-        })
-        .collect();
-    defs.extend(app.plugin_ui.tabs.iter().map(|tab| {
-        let icon = match &tab.icon {
-            Some(icon) => crate::icons::tab(icon, app.opt_icons),
-            None if app.opt_icons => "◌".to_owned(),
-            None => String::new(),
-        };
-        (icon, tab.title.to_uppercase())
-    }));
-    defs
 }
 fn local_nav_back(app: &mut App) {
     match app.local.nav_level {
@@ -1332,7 +1354,7 @@ fn toggle_icons(app: &mut App) {
         format!(
             "Icons: {}",
             if app.opt_icons {
-                "ON (nerdfonts)"
+                "ON (plugin tabs)"
             } else {
                 "OFF (plain text)"
             }
@@ -1548,5 +1570,67 @@ fn set_filter_from_selected(app: &mut App, kind: char) {
         app.set_flash("Local filter applied (Ctrl+F or Shift+F clears)", 2);
     } else {
         app.set_flash("No matching selected field to filter", 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app() -> App {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::storage::Storage::open_at(dir.path().join("pug.db")).expect("db");
+        std::mem::forget(dir);
+        App::new(storage)
+    }
+
+    fn press(app: &mut App, key: char) {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let event = KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+        assert!(handle_native_key_event(app, event, &tx));
+    }
+
+    #[test]
+    fn number_keys_open_options_even_when_tabs_change() {
+        let mut app = test_app();
+        app.main_tabs
+            .retain(|tab| !matches!(&tab.kind, MainTabKind::Stock(Tab::Albums)));
+        app.plugin_ui.tabs.push(crate::plugins::PluginTab {
+            id: "lastfm".to_owned(),
+            title: "Last.fm".to_owned(),
+            icon: None,
+        });
+        press(&mut app, '6');
+        assert_eq!(app.active_tab, Tab::Options);
+        assert_eq!(app.plugin_ui.active_tab, None);
+        press(&mut app, '1');
+        assert_eq!(app.active_tab, Tab::Discover);
+        press(&mut app, '7');
+        assert_eq!(app.plugin_ui.pending_plugin_tab.as_deref(), Some("lastfm"));
+        press(&mut app, '6');
+        assert_eq!(app.active_tab, Tab::Options);
+        assert_eq!(app.plugin_ui.pending_plugin_tab, None);
+    }
+
+    #[test]
+    fn tab_hit_test_reaches_options() {
+        let mut app = test_app();
+        app.plugin_ui.tabs.push(crate::plugins::PluginTab {
+            id: "lastfm".to_owned(),
+            title: "Last.fm".to_owned(),
+            icon: None,
+        });
+        let mut start =
+            ratatui::text::Line::from(format!(" {} ", ui_helpers::tabs_brand(&app))).width();
+        let entries = ui_helpers::tab_entries(&app);
+        for (idx, (icon, label)) in entries.iter().enumerate() {
+            let text = ui_helpers::tab_display_text(icon, label);
+            let width = ratatui::text::Line::from(format!(" {text} ")).width();
+            if label == "OPTIONS" {
+                let middle = (start + width / 2) as u16;
+                assert_eq!(horizontal_tab_index(&app, middle, 200), Some(idx));
+            }
+            start += width;
+        }
     }
 }

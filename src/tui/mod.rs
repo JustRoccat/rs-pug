@@ -7,7 +7,9 @@ use crate::{
 use ratatui::{
     prelude::*,
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Tabs},
+    widgets::{
+        Block, BorderType, Borders, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph,
+    },
 };
 mod eq;
 mod help;
@@ -23,11 +25,68 @@ use help::{draw_custom_sections, draw_help, has_status_content};
 use library::draw_content;
 use minimal::draw_minimal;
 use overlays::draw_overlays;
-use playback::{draw_now_playing, draw_progress};
+use playback::{draw_dock, draw_now_playing};
 use search::draw_search;
 use tabs::{draw_tabs, draw_tabs_vertical};
 fn palette(theme: &Theme) -> Palette {
     crate::config::load_palette(theme)
+}
+fn panel_title(text: impl Into<String>, color: Color) -> Line<'static> {
+    Line::from(Span::styled(
+        text.into(),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    ))
+}
+fn panel_frame<'a>(app: &App, title: Line<'a>, border: Color) -> Block<'a> {
+    Block::default()
+        .title(title)
+        .borders(block_borders(app))
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+}
+fn panel_block<'a>(app: &App, title: Line<'a>, border: Color) -> Block<'a> {
+    let block = panel_frame(app, title, border);
+    if block_borders(app) == Borders::ALL {
+        block.padding(Padding::horizontal(1))
+    } else {
+        block
+    }
+}
+fn draw_centered_state(frame: &mut Frame, inner: Rect, title: &str, hint: &str, pal: &Palette) {
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let count = if hint.is_empty() { 1 } else { 2 };
+    let y = inner.y + inner.height.saturating_sub(count) / 2;
+    let mut rows = vec![Line::from(Span::styled(
+        title.to_owned(),
+        Style::default()
+            .fg(pal.get_color("muted"))
+            .add_modifier(Modifier::BOLD),
+    ))];
+    if !hint.is_empty() {
+        rows.push(Line::from(Span::styled(
+            hint.to_owned(),
+            Style::default().fg(pal.get_color("dim")),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(rows).alignment(Alignment::Center),
+        Rect::new(inner.x, y, inner.width, count.min(inner.height)),
+    );
+}
+fn selected_row_style(anim: Color) -> Style {
+    Style::default()
+        .fg(anim)
+        .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+}
+fn state_marker(state: PlayerState) -> &'static str {
+    match state {
+        PlayerState::Playing => ">",
+        PlayerState::Paused => "||",
+        PlayerState::Searching => "...",
+        PlayerState::Idle => "-",
+    }
 }
 
 // Cover area
@@ -64,7 +123,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let notice_area = if notice_text.is_empty() {
         Rect::default()
     } else {
-        centered_rect(68, 22, size)
+        notice_rect(&notice_text, size)
     };
     if app.minimal {
         draw_minimal(frame, app, &pal, anim, size);
@@ -115,12 +174,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
             "bottom" => {
                 let rows =
-                    Layout::vertical([Constraint::Min(8), Constraint::Length(3)]).split(size);
+                    Layout::vertical([Constraint::Min(8), Constraint::Length(2)]).split(size);
                 (rows[0], rows[1], false)
             }
             _ => {
                 let rows =
-                    Layout::vertical([Constraint::Length(3), Constraint::Min(8)]).split(size);
+                    Layout::vertical([Constraint::Length(2), Constraint::Min(8)]).split(size);
                 (rows[1], rows[0], false)
             }
         }
@@ -138,6 +197,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let bottom_height = custom_sections_height(app, "bottom");
     let header_inject_height = inject_block_height(app, true);
     let footer_inject_height = inject_block_height(app, false);
+    let show_now_playing = app.ui_layout.show_now_playing && app.ui_layout.visualizer_height > 0;
+    let show_dock = app.ui_layout.show_progress_bar || app.ui_layout.show_volume_bar;
+    let show_status = has_status_content(app);
     let mut constraints = Vec::new();
     if top_height > 0 {
         constraints.push(Constraint::Length(top_height));
@@ -146,23 +208,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         constraints.push(Constraint::Length(header_inject_height));
     }
     if app.ui_layout.show_search_bar {
-        constraints.push(Constraint::Length(3));
+        constraints.push(Constraint::Length(1));
     }
     if above_height > 0 {
         constraints.push(Constraint::Length(above_height));
     }
     constraints.push(Constraint::Min(8));
-    if app.ui_layout.show_now_playing && app.ui_layout.visualizer_height > 0 {
+    if show_now_playing {
         constraints.push(Constraint::Length(app.ui_layout.visualizer_height));
     }
     if below_height > 0 {
         constraints.push(Constraint::Length(below_height));
     }
-    if app.ui_layout.show_progress_bar {
-        constraints.push(Constraint::Length(3));
+    if show_dock {
+        constraints.push(Constraint::Length(1));
     }
-    if has_status_content(app) {
-        constraints.push(Constraint::Length(3));
+    if show_status {
+        constraints.push(Constraint::Length(1));
     }
     if bottom_height > 0 {
         constraints.push(Constraint::Length(bottom_height));
@@ -196,13 +258,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_custom_sections(frame, app, &pal, anim, "above_player", vertical[row]);
         row += 1;
     }
-    draw_content(frame, app, &pal, anim, vertical[row]);
-    draw_custom_sections(frame, app, &pal, anim, "left", vertical[row]);
-    draw_custom_sections(frame, app, &pal, anim, "right", vertical[row]);
     let content_area = vertical[row];
+    draw_content(frame, app, &pal, anim, content_area);
+    draw_custom_sections(frame, app, &pal, anim, "left", content_area);
+    draw_custom_sections(frame, app, &pal, anim, "right", content_area);
     row += 1;
     let mut now_playing_area = Rect::default();
-    if app.ui_layout.show_now_playing && app.ui_layout.visualizer_height > 0 {
+    if show_now_playing {
         draw_now_playing(frame, app, &pal, anim, vertical[row]);
         now_playing_area = vertical[row];
         row += 1;
@@ -211,11 +273,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_custom_sections(frame, app, &pal, anim, "below_player", vertical[row]);
         row += 1;
     }
-    if app.ui_layout.show_progress_bar {
-        draw_progress(frame, app, &pal, anim, vertical[row]);
+    if show_dock {
+        draw_dock(frame, app, &pal, anim, vertical[row]);
         row += 1;
     }
-    if has_status_content(app) {
+    if show_status {
         draw_help(frame, app, &pal, vertical[row]);
         row += 1;
     }
@@ -308,39 +370,22 @@ fn draw_inject_block(
         .iter()
         .map(|item| panel_item_line(item, pal))
         .collect();
+    let borders = block_borders(app);
+    let block = Block::default()
+        .title(panel_title(title, anim))
+        .borders(borders)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(anim));
+    let block = if borders == Borders::ALL {
+        block.padding(Padding::horizontal(1))
+    } else {
+        block
+    };
     frame.render_widget(Clear, area);
-    frame.render_widget(
-        Paragraph::new(rows).block(
-            Block::default()
-                .title(Span::styled(
-                    title,
-                    Style::default().fg(anim).add_modifier(Modifier::BOLD),
-                ))
-                .borders(block_borders(app))
-                .border_style(Style::default().fg(anim)),
-        ),
-        area,
-    );
+    frame.render_widget(Paragraph::new(rows).block(block), area);
 }
 fn tab_defs_and_active(app: &App) -> (Vec<(String, String)>, usize) {
-    let mut defs: Vec<(String, String)> = app
-        .main_tabs
-        .iter()
-        .map(|tab| {
-            (
-                crate::icons::tab(&tab.icon, app.opt_icons),
-                tab.title.clone(),
-            )
-        })
-        .collect();
-    for t in &app.plugin_ui.tabs {
-        let icon = match &t.icon {
-            Some(icon) => crate::icons::tab(icon, app.opt_icons),
-            None if app.opt_icons => "◌".to_string(),
-            None => String::new(),
-        };
-        defs.push((icon, t.title.to_uppercase()));
-    }
+    let defs = crate::ui_helpers::tab_entries(app);
     let active = if let Some(active_id) = &app.plugin_ui.active_tab {
         app.plugin_ui
             .tabs
@@ -494,6 +539,18 @@ fn dim_item(text: &'static str, pal: &Palette) -> ListItem<'static> {
         Style::default().fg(pal.get_color("muted")),
     ))
 }
+fn notice_rect(msg: &str, size: Rect) -> Rect {
+    let lines = msg.lines().count().max(1) as u16;
+    let longest = msg.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
+    let width = longest.saturating_add(6).max(38).min(size.width);
+    let height = lines.saturating_add(2).max(3).min(size.height);
+    Rect::new(
+        size.x + (size.width - width) / 2,
+        size.y + (size.height - height) / 2,
+        width,
+        height,
+    )
+}
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     let popup = Layout::vertical([
         Constraint::Percentage((100 - percent_y) / 2),
@@ -604,5 +661,98 @@ mod ui_custom_tests {
         assert_eq!(block_borders(&app), Borders::ALL);
         app.ui_layout.show_borders = false;
         assert_eq!(block_borders(&app), Borders::NONE);
+    }
+
+    #[test]
+    fn default_ui_is_text_only_and_highlights_selection() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let sample = crate::model::Song {
+            id: "x".to_owned(),
+            title: "Zamiana".to_owned(),
+            webpage_url: "u".to_owned(),
+            uploader: Some("Myslovitz".to_owned()),
+            duration: Some(386.0),
+            origin: None,
+        };
+        let banned = [
+            '▶', '✓', '⊞', '◦', '↺', '✦', '⇪', '⇩', '◈', '✕', '▸', '▾', '◌', '↑', '↓', '▏', '•',
+            '·',
+        ];
+        for (w, h) in [(80, 24), (110, 32), (150, 40)] {
+            for theme in [
+                crate::config::Theme::Dark,
+                crate::config::Theme::Light,
+                crate::config::Theme::Nord,
+                crate::config::Theme::Gruvbox,
+                crate::config::Theme::Mono,
+            ] {
+                for tab in [
+                    Tab::Discover,
+                    Tab::Albums,
+                    Tab::Library,
+                    Tab::Local,
+                    Tab::Lyrics,
+                    Tab::Options,
+                ] {
+                    let mut app = test_app();
+                    app.flash_message.clear();
+                    app.theme = theme.clone();
+                    app.current_song = Some(sample.clone());
+                    app.player_state = PlayerState::Playing;
+                    app.playback_duration = 386.0;
+                    app.playback_pos = 56.0;
+                    app.queue.push_back(sample.clone());
+                    app.search.results.push(sample.clone());
+                    app.active_tab = tab;
+                    app.options_index = 8;
+                    let backend = TestBackend::new(w, h);
+                    let mut terminal = Terminal::new(backend).unwrap();
+                    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+                    let buf = terminal.backend().buffer();
+                    let out: String = buf.content().iter().map(|c| c.symbol()).collect::<String>();
+                    assert!(out.contains("Zamiana"), "song title renders");
+                    for glyph in banned {
+                        assert!(
+                            !out.contains(glyph),
+                            "banned glyph {glyph:?} in {theme:?}/{tab:?} at {w}x{h}"
+                        );
+                    }
+                    assert!(
+                        !out.chars().any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)),
+                        "no built-in Nerd Font privates in {theme:?}/{tab:?}"
+                    );
+                }
+            }
+        }
+        let mut app = test_app();
+        app.flash_message.clear();
+        app.current_song = Some(sample.clone());
+        app.search.results.push(sample.clone());
+        let backend = TestBackend::new(110, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let selected = buf
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == "Z" && cell.modifier.contains(Modifier::REVERSED));
+        assert!(
+            selected.is_some(),
+            "focused result row is highlighted with the reversed style"
+        );
+        app.minimal = true;
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let out: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        for glyph in banned {
+            assert!(!out.contains(glyph), "banned glyph {glyph:?} in minimal");
+        }
     }
 }

@@ -6,40 +6,30 @@ pub(super) fn draw_eq_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: C
     ];
     const MAX_DB: f32 = 12.0;
     const EQ_BLOCKS: [&str; 8] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "█"];
-    let inner = area.inner(ratatui::layout::Margin {
-        horizontal: 1,
-        vertical: 1,
-    });
     let title_color = if app.eq.enabled {
         anim
     } else {
         pal.get_color("muted")
     };
-    let block = Block::default()
-        .title(Span::styled(
+    let block = panel_block(
+        app,
+        panel_title(
             if app.eq.enabled {
-                format!(
-                    " {} EQUALIZER  (ON) ",
-                    crate::icons::state(crate::model::PlayerState::Playing, app.opt_icons)
-                )
+                " Equalizer  ON "
             } else {
-                format!(
-                    " {} EQUALIZER  (OFF) ",
-                    crate::icons::state(crate::model::PlayerState::Idle, app.opt_icons)
-                )
+                " Equalizer  OFF "
             },
-            Style::default()
-                .fg(title_color)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(title_color));
+            title_color,
+        ),
+        title_color,
+    );
+    let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 10 || inner.height < 4 {
         return;
     }
     let band_count = 10usize;
-    let bar_h = inner.height.saturating_sub(4) as usize;
+    let bar_h = inner.height.saturating_sub(5) as usize;
     let bar_w = (inner.width as usize / band_count).max(2);
     for (i, &gain) in app.eq.bands.iter().enumerate() {
         let col_x = inner.x + (i * bar_w) as u16;
@@ -52,11 +42,6 @@ pub(super) fn draw_eq_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: C
             anim
         } else if app.eq.enabled {
             spectrum[i % spectrum.len()]
-        } else {
-            pal.get_color("dim")
-        };
-        let bg_color = if app.eq.enabled {
-            spectrum[(i + 4) % spectrum.len()]
         } else {
             pal.get_color("dim")
         };
@@ -86,14 +71,14 @@ pub(super) fn draw_eq_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: C
             } else if should_fill {
                 EQ_BLOCKS[fill_units.min(7)].to_owned()
             } else {
-                "·".to_owned()
+                " ".to_owned()
             };
             let style = if row == mid_row {
                 Style::default().fg(pal.get_color("dim"))
             } else if should_fill && fill_units > 0 {
                 Style::default().fg(band_color).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(bg_color)
+                Style::default().fg(pal.get_color("dim"))
             };
             let cell_w = bar_w.min((inner.x + inner.width).saturating_sub(col_x) as usize) as u16;
             if cell_w == 0 {
@@ -152,7 +137,7 @@ pub(super) fn draw_eq_panel(frame: &mut Frame, app: &App, pal: &Palette, anim: C
             _ => "Air and detail",
         };
         let info = format!(
-            "Band {} ({})  •  {}",
+            "Band {} ({})  -  {}",
             app.eq.focus_band + 1,
             BAND_LABELS[app.eq.focus_band],
             focus_hint

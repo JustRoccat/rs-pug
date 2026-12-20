@@ -56,18 +56,12 @@ The Options tab lets you remap the transport and seek keys directly too, though 
 
 ### Icons
 
-Tabs, playback state, song bullets, and status markers use Nerd Font symbols. If your terminal doesn't have a Nerd Font, turn icons off wherever is closest:
+The built-in interface is text-only and does not draw emoji or Nerd Font symbols. The `icons` setting only controls glyphs that Lua plugins attach to their own tabs (`icon` in `on_tabs` / `on_ui_config`): with `icons = true` (default) a plugin icon is shown before its tab title, with `false` it is hidden. The same toggle lives in:
 
 ```
-Options tab → Icons row (h/l toggles it)
-Command palette → icons
-Config file → [general] icons = false
-```
-
-Without icons, slots fall back to short plain-text marks, or disappear where the text already says enough:
-
-```
->    ||    !
+Options tab -> Icons row (h/l toggles it)
+Command palette -> icons
+Config file -> [general] icons = false
 ```
 
 ## Multi-select / bulk queue

@@ -47,7 +47,7 @@ pub(super) fn draw_minimal(frame: &mut Frame, app: &App, pal: &Palette, anim: Co
     }
 
     let layout = minimal_layout(area, app.opt_minimal_visualizer);
-    draw_minimal_title(frame, app, pal, anim, layout.title);
+    draw_minimal_title(frame, app, pal, layout.title);
     draw_minimal_cover(frame, app, pal, anim, layout.cover);
     if app.opt_minimal_visualizer {
         draw_minimal_spectrum(frame, app, pal, layout.spectrum);
@@ -156,24 +156,23 @@ fn paint_gradient_backdrop(
     }
 }
 
-fn draw_minimal_title(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, area: Rect) {
+fn draw_minimal_title(frame: &mut Frame, app: &App, pal: &Palette, area: Rect) {
     let (song_str, artist_str) = if let Some(song) = &app.current_song {
         (song.title.clone(), song.subtitle())
     } else {
         (
             "Nothing playing".to_owned(),
-            "Press Shift+Z to leave minimal  ·  / to search when back".to_owned(),
+            "Press Shift+Z to leave minimal, / to search when back".to_owned(),
         )
     };
-    let state_icon = crate::icons::state(app.player_state, app.opt_icons);
     let mut badges = String::new();
     match app.repeat_mode {
         RepeatMode::Off => {}
-        RepeatMode::One => badges.push_str("  ↺¹ ONE"),
-        RepeatMode::All => badges.push_str("  ↺∞ ALL"),
+        RepeatMode::One => badges.push_str("  REPEAT ONE"),
+        RepeatMode::All => badges.push_str("  REPEAT ALL"),
     }
     if app.muted {
-        badges.push_str("  [MUTED]");
+        badges.push_str("  MUTED");
     } else {
         badges.push_str(&format!("  vol {}%", app.volume));
     }
@@ -187,32 +186,30 @@ fn draw_minimal_title(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
     } else {
         truncate_center(&song_str, w.max(8))
     };
-    let mut sub = format!("{state_icon}  {artist_str}{badges}");
+    let mut sub = format!(
+        "{}  {}{}",
+        state_marker(app.player_state),
+        artist_str,
+        badges
+    );
     if sub.chars().count() > w && w > 8 {
         sub = truncate_center(&sub, w);
     }
     let lines = vec![
+        Line::from(""),
         Line::from(Span::styled(
             song_str,
             Style::default()
                 .fg(pal.get_color("text"))
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(vec![
-            Span::styled("◦  ", Style::default().fg(pal.get_color("dim"))),
-            Span::styled(sub, Style::default().fg(pal.get_color("accent3"))),
-        ]),
+        Line::from(Span::styled(
+            sub,
+            Style::default().fg(pal.get_color("accent3")),
+        )),
+        Line::from(""),
     ];
-    let border = if app.player_state == PlayerState::Playing {
-        anim
-    } else {
-        pal.get_color("dim")
-    };
-    let w = Paragraph::new(lines).alignment(Alignment::Center).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border)),
-    );
+    let w = Paragraph::new(lines).alignment(Alignment::Center);
     frame.render_widget(w, area);
 }
 
@@ -239,6 +236,7 @@ fn draw_minimal_cover(frame: &mut Frame, app: &App, pal: &Palette, anim: Color, 
             frame.render_widget(
                 Block::default()
                     .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
                     .border_style(frame_style),
                 frame_rect,
             );
@@ -308,15 +306,15 @@ fn draw_minimal_progress(frame: &mut Frame, app: &App, pal: &Palette, anim: Colo
     };
     let label = if app.playback_duration > 0.0 {
         format!(
-            "  {} ─ {} ({:.0}%)",
+            "{}   {}   ({:.0}%)",
             format_time(app.playback_pos),
             format_time(app.playback_duration),
             ratio * 100.0,
         )
     } else if app.current_song.is_some() {
-        format!("  {} ─ loading...", format_time(app.playback_pos))
+        format!("{}   loading...", format_time(app.playback_pos))
     } else {
-        "  ─  no track loaded".to_owned()
+        "no track loaded".to_owned()
     };
     let gauge_color = match app.player_state {
         PlayerState::Playing => anim,

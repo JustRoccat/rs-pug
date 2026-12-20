@@ -7,43 +7,52 @@ pub(super) fn has_status_content(app: &App) -> bool {
 }
 
 pub(super) fn draw_help(frame: &mut Frame, app: &App, pal: &Palette, area: Rect) {
-    let gap = || -> Span<'static> { Span::raw("  ") };
-    let mut spans = Vec::new();
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let warn = !app.plugin_ui.warnings.is_empty();
+    let title = app
+        .ui_layout
+        .statusbar_title
+        .clone()
+        .unwrap_or_else(|| " Status ".to_owned());
+    let title_color = if warn {
+        pal.get_color("warn")
+    } else {
+        pal.get_color("muted")
+    };
+    let mut spans = vec![Span::styled(
+        title,
+        Style::default()
+            .fg(title_color)
+            .add_modifier(Modifier::BOLD),
+    )];
+    let mut has_content = false;
     if let Some(warning) = app.plugin_ui.warnings.back() {
+        spans.push(Span::raw(" "));
         spans.push(Span::styled(
-            crate::icons::warn(app.opt_icons),
+            "WARN",
             Style::default()
                 .fg(pal.get_color("warn"))
                 .add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::raw(" "));
+        spans.push(Span::raw("  "));
         spans.push(Span::styled(
             warning.as_str(),
             Style::default().fg(pal.get_color("warn")),
         ));
+        has_content = true;
     }
     for item in &app.plugin_ui.inject.statusbar_extra {
-        if !spans.is_empty() {
-            spans.push(gap());
+        if has_content {
+            spans.push(Span::raw("  "));
         }
         spans.extend(panel_item_line(item, pal).spans);
+        has_content = true;
     }
-    let title = app
-        .ui_layout
-        .statusbar_title
-        .as_deref()
-        .unwrap_or(" STATUS ");
-    let widget = Paragraph::new(Line::from(spans)).block(
-        Block::default()
-            .title(Span::styled(
-                title,
-                Style::default().fg(pal.get_color("dim")),
-            ))
-            .borders(block_borders(app))
-            .border_style(Style::default().fg(pal.get_color("dim"))),
-    );
-    frame.render_widget(widget, area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
+
 pub(super) fn draw_custom_sections(
     frame: &mut Frame,
     app: &App,
@@ -134,18 +143,12 @@ pub(super) fn draw_custom_sections(
         } else {
             Borders::ALL
         };
+        let block = Block::default()
+            .title(panel_title(format!(" {title} "), anim))
+            .borders(borders)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(border_color));
         frame.render_widget(Clear, section_area);
-        frame.render_widget(
-            Paragraph::new(rows).block(
-                Block::default()
-                    .title(Span::styled(
-                        format!(" {title} "),
-                        Style::default().fg(anim).add_modifier(Modifier::BOLD),
-                    ))
-                    .borders(borders)
-                    .border_style(Style::default().fg(border_color)),
-            ),
-            section_area,
-        );
+        frame.render_widget(Paragraph::new(rows).block(block), section_area);
     }
 }
