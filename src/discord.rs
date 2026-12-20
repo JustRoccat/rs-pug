@@ -615,7 +615,7 @@ async fn connect(client_id: &str) -> std::io::Result<UnixStream> {
                 if write_frame(&mut sock, 0, &hello).await.is_ok()
                     && matches!(
                         tokio::time::timeout(Duration::from_secs(5), read_frame(&mut sock)).await,
-                        Ok(Ok((0, _)))
+                        Ok(Ok(_))
                     )
                 {
                     log::info!("discord rich presence connected ({})", path.display());
